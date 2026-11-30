@@ -110,7 +110,10 @@ func makeActionToExecutable(namespace string, act *action) *executable {
 				}
 			}
 
-			exec2 := exec.subscope(namespace)
+			exec2, err := exec.subscope(namespace)
+			if err != nil {
+				return err
+			}
 
 			for j, param := range act.Parameters {
 				err = exec2.allocateVariable(param.Name, args[j])

@@ -25,6 +25,19 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ## Unreleased
 
+Changes block execution: validators must run the same version.
+
+### Fixed
+
+- Nested action and extension method calls are limited to 64 levels (the
+  top-level call counts as one). Past that, the call fails with
+  `maximum call depth exceeded` and the transaction fails with
+  `CodeUnknownError`. Before, there was no limit, so a recursive action (for
+  example `boom() { boom(); }`, or two actions calling each other) overflowed
+  the Go stack, a fatal error that `recover()` can't catch, and crashed every
+  node that executed it. Only an action with more than 64 nested calls behaves
+  differently. (FAB-18)
+
 ## 0.12.4 - 2026-11-27
 
 Block execution and the app hash don't change, so validators can upgrade one at

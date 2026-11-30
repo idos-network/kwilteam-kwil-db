@@ -29,6 +29,7 @@ var (
 	ErrArrayTooSmall           = errors.New("array too small")
 	ErrExtensionImplementation = errors.New("extension implementation error")
 	ErrActionInvocation        = errors.New("action invocation error")
+	ErrCallDepthExceeded       = errors.New("maximum call depth exceeded")
 
 	// Errors that signal the existence or non-existence of an object.
 	ErrUnknownAction     = errors.New("unknown action")
