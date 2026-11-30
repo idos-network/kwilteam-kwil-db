@@ -72,6 +72,14 @@ version 0.10.1). Upstream history before that point isn't listed here.
   mempool, so a restart before the tx landed dropped the vote for good. The node
   now clears the flag for all stored events at startup. The local event store
   changes; block execution and the app hash don't.
+- Accounts: `Accounts.Rollback` now clears the account cache (#64, FAB-16).
+  `GetAccount` reads through the block transaction, so an account created in a
+  block could be cached before the block committed. If the block was then
+  discarded (a consensus reset or rollback), the cache kept the account, with
+  its nonce and balance, until the node restarted. That node then rejected the
+  account's replayed nonce-1 transaction and diverged from the others. After a
+  rollback the cache refills from the database. Block execution and the app
+  hash don't change.
 - `kwild snapshot create` treats rows inside `COPY ... FROM stdin;` blocks of
   the `pg_dump` output as data (#66, CF2-kwil-db-1). Before, it switched to
   parsing validators on any line starting with
