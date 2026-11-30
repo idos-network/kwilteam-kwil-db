@@ -484,6 +484,15 @@ func (bp *BlockProcessor) PrepareValidatorVoteIDTx(ctx context.Context, db sql.D
 	return tx, ids, nil
 }
 
+// checkTxChainID rejects a tx signed for another chain. An empty chain ID is
+// allowed: the tx was signed without one.
+func checkTxChainID(tx *types.Transaction, chainID string) error {
+	if tx.Body.ChainID != "" && tx.Body.ChainID != chainID {
+		return fmt.Errorf("%w: %s", types.ErrWrongChain, tx.Body.ChainID)
+	}
+	return nil
+}
+
 func verifyTransactionWithContext(verifyCtx authExt.VerifyContext, tx *types.Transaction) error {
 	if tx == nil || tx.Signature == nil {
 		return errors.New("transaction signature is required")
