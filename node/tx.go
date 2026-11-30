@@ -99,11 +99,21 @@ func (n *Node) getTxWithRetry(ctx context.Context, txHash types.Hash, baseDelay 
 func (n *Node) txGetStreamHandler(s network.Stream) {
 	defer s.Close()
 
+	// Bound both the request read and the response write so a peer that
+	// stalls cannot hold this stream and its goroutine open indefinitely.
+	s.SetReadDeadline(time.Now().Add(reqRWTimeout))
+
 	var req txHashReq
 	if _, err := req.ReadFrom(s); err != nil {
 		n.log.Warn("bad get tx req", "error", err)
 		return
 	}
+
+	txGetTimeout := defaultTxGetTimeout
+	if n.blockSyncCfg != nil {
+		txGetTimeout = time.Duration(n.blockSyncCfg.TxGetTimeout)
+	}
+	s.SetWriteDeadline(time.Now().Add(txGetTimeout))
 
 	// first check mempool
 	ntx := n.mp.Get(req.Hash)

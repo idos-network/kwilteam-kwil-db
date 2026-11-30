@@ -25,15 +25,61 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ## Unreleased
 
+### Changed
+
+- Block execution checks the chain ID of every transaction in a block, as the
+  mempool does, instead of relying on the check of the node that admitted it. A
+  transaction with a non-empty chain ID other than this chain's fails with
+  `CodeWrongChain` and isn't executed; the rest of the block still runs. Before,
+  a proposer could include a transaction a user signed for another chain (for
+  example a testnet) and every validator executed it. (#60, IDOS-143)
+
+  This changes block execution (minor version bump), for transactions signed
+  for another chain only. The mempool has always rejected them and the node
+  signs its own transactions with this chain's ID, so an honest leader never
+  proposes one, and blocks without one give the same results on both versions:
+  validators can upgrade one at a time. While versions are mixed, a block that
+  contains such a transaction gives a different app hash on upgraded and older
+  validators, and upgraded validators can halt. Keep the mixed-version window
+  short. A node replaying blocks from before the upgrade fails such a
+  transaction if one was executed then, gets a different app hash and halts;
+  start new nodes from a snapshot taken after the upgrade.
+
 ### Fixed
 
-- Accounts (FAB-16): `Accounts.Rollback` now clears the account cache.
+- Nested action and extension method calls are limited to 64 levels (the
+  top-level call counts as one). Past that, the call fails with
+  `maximum call depth exceeded` and the transaction fails with
+  `CodeUnknownError`. Before, there was no limit, so a recursive action (for
+  example `boom() { boom(); }`, or two actions calling each other) overflowed
+  the Go stack, a fatal error that `recover()` can't catch, and crashed every
+  node that executed it. Calls in a loop don't add up: each call in a loop body
+  is one level deeper than the loop. (#63, FAB-18)
+
+  This changes block execution (minor version bump), for transactions with more
+  than 64 nested calls only, so blocks without one give the same results on
+  both versions. While versions are mixed, a block that contains such a
+  transaction gives a different app hash on upgraded and older validators (or
+  crashes the older ones, if the recursion doesn't end), so roll it out to all
+  validators together.
+- P2P: the `/kwil/tx/1.0.0` server stream (`txGetStreamHandler`) now has deadlines:
+  `reqRWTimeout` (5s) to read the request and the block sync `tx_get_timeout`
+  (default 20s) to write the response. Before, a peer that opened the stream
+  and then sent nothing, or never read the reply, held the stream and its
+  goroutine until libp2p dropped the connection (CO48-96).
+- Validator votes lost on restart are sent again (#62, IDOS-77). A node marked
+  an event `broadcasted` as soon as its vote-ID tx entered the in-memory
+  mempool, so a restart before the tx landed dropped the vote for good. The node
+  now clears the flag for all stored events at startup. The local event store
+  changes; block execution and the app hash don't.
+- Accounts: `Accounts.Rollback` now clears the account cache (#64, FAB-16).
   `GetAccount` reads through the block transaction, so an account created in a
   block could be cached before the block committed. If the block was then
-  discarded (a consensus reset or rollback), the cache kept the
-  account, with its nonce and balance, until the node restarted. That node
-  then rejected the account's replayed nonce-1 transaction and diverged from
-  the others. After a rollback the cache refills from the database.
+  discarded (a consensus reset or rollback), the cache kept the account, with
+  its nonce and balance, until the node restarted. That node then rejected the
+  account's replayed nonce-1 transaction and diverged from the others. After a
+  rollback the cache refills from the database. Block execution and the app
+  hash don't change.
 
 ## 0.12.4 - 2026-11-27
 

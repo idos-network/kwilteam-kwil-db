@@ -197,3 +197,42 @@ func Test_EventStore(t *testing.T) {
 		})
 	}
 }
+
+// Test_EventStore_RestartRearmsBroadcasted covers IDOS-77: a vote tx that was
+// only in the in-memory mempool is lost on restart, so the events it carried
+// must be broadcast again by the restarted node.
+func Test_EventStore_RestartRearmsBroadcasted(t *testing.T) {
+	ctx := context.Background()
+
+	db, cleanup, err := dbtest.NewTestPool(ctx, []string{"kwild_events", "kwild_voting"})
+	require.NoError(t, err)
+	defer cleanup()
+
+	e, _, err := voting.NewResolutionStore(ctx, db)
+	require.NoError(t, err)
+
+	event := &types.VotableEvent{Body: []byte("hello"), Type: "test"}
+	id := event.ID()
+
+	require.NoError(t, e.Store(ctx, event.Body, event.Type))
+	// only events with a resolution are candidates for a vote-ID tx
+	require.NoError(t, voting.CreateResolution(ctx, db, event, 10, []byte("a"), crypto.KeyTypeEd25519))
+
+	ids, err := e.GetUnbroadcastedEvents(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []*types.UUID{id}, ids)
+
+	// vote tx queued in the mempool, event marked broadcasted
+	require.NoError(t, e.MarkBroadcasted(ctx, ids))
+	ids, err = e.GetUnbroadcastedEvents(ctx)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+
+	// restart: the mempool is gone, the vote never landed
+	e, _, err = voting.NewResolutionStore(ctx, db)
+	require.NoError(t, err)
+
+	ids, err = e.GetUnbroadcastedEvents(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []*types.UUID{id}, ids)
+}
