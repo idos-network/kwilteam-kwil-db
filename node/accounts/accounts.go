@@ -402,12 +402,16 @@ func (a *Accounts) Updates() []*types.Account {
 	return updates
 }
 
+// Rollback discards the block's in-memory updates and spends. It also clears
+// the records cache: GetAccount reads through the block transaction, so the
+// cache may hold rows written by the block being discarded (FAB-16).
 func (a *Accounts) Rollback() {
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
 
 	a.updates = make(map[string]*types.Account)
 	a.spends = nil
+	a.records.Clear()
 }
 
 func acctMapKey(account *types.AccountID) string {
