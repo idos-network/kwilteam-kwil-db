@@ -28,7 +28,7 @@ jobs:
           # This may save additional git fetch roundtrip if
           # merge-base is found within latest 20 commits
           fetch-depth: 20
-      - uses: dorny/paths-filter@v3.0.2
+      - uses: dorny/paths-filter@v3.0.4
         id: filter
         with:
           # Path to file where filters are defined
