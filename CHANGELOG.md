@@ -52,6 +52,11 @@ version 0.10.1). Upstream history before that point isn't listed here.
   (default 20s) to write the response. Before, a peer that opened the stream
   and then sent nothing, or never read the reply, held the stream and its
   goroutine until libp2p dropped the connection (CO48-96).
+- Validator votes lost on restart are sent again (#62, IDOS-77). A node marked
+  an event `broadcasted` as soon as its vote-ID tx entered the in-memory
+  mempool, so a restart before the tx landed dropped the vote for good. The node
+  now clears the flag for all stored events at startup. The local event store
+  changes; block execution and the app hash don't.
 
 ## 0.12.4 - 2026-11-27
 
