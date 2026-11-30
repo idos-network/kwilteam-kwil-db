@@ -25,6 +25,18 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ## Unreleased
 
+### Changed
+
+- Block execution checks the chain ID of every transaction in a block, as the
+  mempool does, instead of relying on the check of the node that admitted it. A
+  transaction with a non-empty chain ID other than this chain's fails with
+  `CodeWrongChain` and isn't executed; the rest of the block still runs. Before,
+  a proposer could include a transaction a user signed for another chain (for
+  example a testnet) and every validator executed it. This changes block
+  execution (minor version bump): blocks without such a transaction give the
+  same results on both versions, and the mempool already rejects them, so
+  validators can upgrade one at a time. (#60, IDOS-143)
+
 ## 0.12.4 - 2026-11-27
 
 Block execution and the app hash don't change, so validators can upgrade one at

@@ -281,8 +281,8 @@ func (bp *BlockProcessor) checkTx(ctx context.Context, readTx sql.Tx, ntx *types
 
 	if !recheck {
 		// Verify the correct chain ID is set, if it is set.
-		if protected := tx.Body.ChainID != ""; protected && tx.Body.ChainID != bp.genesisParams.ChainID {
-			return fmt.Errorf("%w: %s", ktypes.ErrWrongChain, tx.Body.ChainID)
+		if err := checkTxChainID(tx, bp.chainCtx.ChainID); err != nil {
+			return err
 		}
 
 		// Ensure that the transaction is valid in terms of the signature and the payload type
@@ -483,6 +483,19 @@ func (bp *BlockProcessor) ExecuteBlock(ctx context.Context, req *ktypes.BlockExe
 			bp.updateBlockExecutionStatus(txHash)
 			txResults[i] = ktypes.TxResult{
 				Code: uint32(ktypes.CodeInvalidSignature),
+				Log:  "ERROR: failed to verify block tx: " + err.Error(),
+			}
+			bp.log.Info("failed transaction", "tx", txHash, "err", err)
+			continue
+		}
+
+		// The signature covers the chain ID, but a tx validly signed for
+		// another chain (e.g. a testnet) could still be replayed here by the
+		// proposer. Fail it like the mempool would.
+		if err := checkTxChainID(tx, bp.chainCtx.ChainID); err != nil {
+			bp.updateBlockExecutionStatus(txHash)
+			txResults[i] = ktypes.TxResult{
+				Code: uint32(ktypes.CodeWrongChain),
 				Log:  "ERROR: failed to verify block tx: " + err.Error(),
 			}
 			bp.log.Info("failed transaction", "tx", txHash, "err", err)

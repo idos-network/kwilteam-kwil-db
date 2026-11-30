@@ -114,3 +114,30 @@ func TestExecuteBlockFailsTxWithInvalidSignature(t *testing.T) {
 	require.Equal(t, uint32(ktypes.CodeOk), res.TxResults[3].Code)
 	require.Equal(t, []ktypes.Hash{honest.Hash()}, app.executed, "a tx with an invalid signature must not be executed")
 }
+
+// IDOS-143: a follower must not execute a block tx validly signed by a user
+// for another chain (e.g. replayed from a testnet by the proposer). The tx
+// fails; the block and the txs for this chain, or for no chain, still run.
+func TestExecuteBlockFailsTxForOtherChain(t *testing.T) {
+	user := genEthUserSigner(t)
+
+	signedFor := func(chainID string, nonce uint64) *ktypes.Transaction {
+		tx := ethUserTx(t, user, nonce)
+		tx.Body.ChainID = chainID
+		require.NoError(t, tx.Sign(user))
+		return tx
+	}
+	otherChain := signedFor("other-chain", 1)
+	noChain := signedFor("", 2)
+	thisChain := signedFor("test", 3)
+
+	bp, app := execTestProcessor(t)
+	res := executeTestBlock(t, bp, 1, otherChain, noChain, thisChain)
+
+	require.Equal(t, uint32(ktypes.CodeWrongChain), res.TxResults[0].Code)
+	require.Contains(t, res.TxResults[0].Log, "wrong chain ID")
+	require.Equal(t, uint32(ktypes.CodeOk), res.TxResults[1].Code)
+	require.Equal(t, uint32(ktypes.CodeOk), res.TxResults[2].Code)
+	require.Equal(t, []ktypes.Hash{noChain.Hash(), thisChain.Hash()}, app.executed,
+		"a tx for another chain must not be executed")
+}
