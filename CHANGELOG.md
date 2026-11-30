@@ -25,12 +25,37 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ## Unreleased
 
+### Changed
+
+- Block execution checks the chain ID of every transaction in a block, as the
+  mempool does, instead of relying on the check of the node that admitted it. A
+  transaction with a non-empty chain ID other than this chain's fails with
+  `CodeWrongChain` and isn't executed; the rest of the block still runs. Before,
+  a proposer could include a transaction a user signed for another chain (for
+  example a testnet) and every validator executed it. (#60, IDOS-143)
+
+  This changes block execution (minor version bump), for transactions signed
+  for another chain only. The mempool has always rejected them and the node
+  signs its own transactions with this chain's ID, so an honest leader never
+  proposes one, and blocks without one give the same results on both versions:
+  validators can upgrade one at a time. While versions are mixed, a block that
+  contains such a transaction gives a different app hash on upgraded and older
+  validators, and upgraded validators can halt. Keep the mixed-version window
+  short. A node replaying blocks from before the upgrade fails such a
+  transaction if one was executed then, gets a different app hash and halts;
+  start new nodes from a snapshot taken after the upgrade.
+
 ### Fixed
 
-- Validator votes lost on restart are sent again (IDOS-77). A node marked an
-  event `broadcasted` as soon as its vote-ID tx entered the in-memory mempool,
-  so a restart before the tx landed dropped the vote for good. The node now
-  clears the flag for all stored events at startup. The local event store
+- P2P: the `/kwil/tx/1.0.0` server stream (`txGetStreamHandler`) now has deadlines:
+  `reqRWTimeout` (5s) to read the request and the block sync `tx_get_timeout`
+  (default 20s) to write the response. Before, a peer that opened the stream
+  and then sent nothing, or never read the reply, held the stream and its
+  goroutine until libp2p dropped the connection (CO48-96).
+- Validator votes lost on restart are sent again (#62, IDOS-77). A node marked
+  an event `broadcasted` as soon as its vote-ID tx entered the in-memory
+  mempool, so a restart before the tx landed dropped the vote for good. The node
+  now clears the flag for all stored events at startup. The local event store
   changes; block execution and the app hash don't.
 
 ## 0.12.4 - 2026-11-27
