@@ -25,6 +25,16 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ## Unreleased
 
+### Fixed
+
+- Accounts (FAB-16): `Accounts.Rollback` now clears the account cache.
+  `GetAccount` reads through the block transaction, so an account created in a
+  block could be cached before the block committed. If the block was then
+  discarded (a consensus reset or rollback), the cache kept the
+  account, with its nonce and balance, until the node restarted. That node
+  then rejected the account's replayed nonce-1 transaction and diverged from
+  the others. After a rollback the cache refills from the database.
+
 ## 0.12.4 - 2026-11-27
 
 Block execution and the app hash don't change, so validators can upgrade one at
