@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,4 +158,93 @@ func TestAddPeerAddrsGater(t *testing.T) {
 		pm.BlacklistPeer(other.ID, "test", 0)
 		require.False(t, pm.addPeerAddrs(other))
 	})
+}
+
+func TestAddPeerAddrsExplicitPeersExempt(t *testing.T) {
+	cg := NewWhitelistGater(nil, WithWhitelistEnforcement(false)) // blacklist-only
+	t.Cleanup(func() { cg.Close() })
+	pm := newLimitsTestPeerMan(t, cg)
+	cg.SetPeerMan(pm)
+
+	room := maxDiscoveredPeers - len(pm.ps.PeersWithAddrs())
+	peers := fakePeers(t, room+3, 1)
+	for _, p := range peers[:room] {
+		require.True(t, pm.addPeerAddrs(peer.AddrInfo(p.AddrInfo)))
+	}
+
+	ordinary := peer.AddrInfo(peers[room].AddrInfo)
+	persistent := peer.AddrInfo(peers[room+1].AddrInfo)
+	whitelisted := peer.AddrInfo(peers[room+2].AddrInfo)
+	pm.AllowPersistent(persistent.ID)
+	pm.Allow(whitelisted.ID)
+
+	require.False(t, pm.addPeerAddrs(ordinary))
+	require.True(t, pm.addPeerAddrs(persistent))
+	require.True(t, pm.addPeerAddrs(whitelisted))
+
+	// The blacklist still applies to explicit peers.
+	blacklisted := peer.AddrInfo(fakePeers(t, 1, 1)[0].AddrInfo)
+	pm.Allow(blacklisted.ID)
+	pm.BlacklistPeer(blacklisted.ID, "test", 0)
+	require.False(t, pm.addPeerAddrs(blacklisted))
+}
+
+// Discovery adds peers from several goroutines; the cap must hold anyway.
+func TestAddPeerAddrsConcurrentCap(t *testing.T) {
+	pm := newLimitsTestPeerMan(t, nil)
+
+	peers := fakePeers(t, maxDiscoveredPeers+200, 1)
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; i < len(peers); i += 8 {
+				pm.addPeerAddrs(peer.AddrInfo(peers[i].AddrInfo))
+			}
+		}()
+	}
+	wg.Wait()
+	require.Len(t, pm.ps.PeersWithAddrs(), maxDiscoveredPeers)
+}
+
+// Above the connection target, a disconnected peer is reconnected right away
+// only if it was added explicitly, so peers trimmed by the connection manager
+// don't come straight back.
+func TestDisconnectedReconnectAboveTarget(t *testing.T) {
+	const chainID = "test-chain"
+	hosts, mn := makeTestHosts(t, 4)
+	h0 := hosts[0]
+	for _, h := range hosts[1:] {
+		// Peerman drops peers that don't announce the chain protocol.
+		h.SetStreamHandler(ProtocolIDPrefixChainID+chainID, func(s network.Stream) { s.Close() })
+	}
+
+	pm, err := NewPeerMan(&Config{
+		PEX:               true,
+		AddrBook:          filepath.Join(t.TempDir(), "addrbook.json"),
+		Host:              h0,
+		ChainID:           chainID,
+		TargetConnections: 1,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, pm.Close()) }()
+	h0.Network().Notify(pm)
+
+	ordinary, persistent, other := hosts[1].ID(), hosts[2].ID(), hosts[3].ID()
+	for _, h := range hosts[1:] {
+		pm.addPeer(PeerInfo{AddrInfo: AddrInfo{ID: h.ID(), Addrs: h.Addrs()}}, time.Hour)
+		linkPeers(t, mn, h0.ID(), h.ID())
+	}
+	pm.AllowPersistent(persistent)
+
+	// With `other` still connected the node stays at its target of 1.
+	require.NoError(t, h0.Network().ClosePeer(ordinary))
+	require.NoError(t, h0.Network().ClosePeer(persistent))
+
+	require.Eventually(t, func() bool {
+		return h0.Network().Connectedness(persistent) == network.Connected
+	}, 10*time.Second, 100*time.Millisecond, "persistent peer not reconnected")
+	require.Equal(t, network.Connected, h0.Network().Connectedness(other))
+	require.NotEqual(t, network.Connected, h0.Network().Connectedness(ordinary))
 }
