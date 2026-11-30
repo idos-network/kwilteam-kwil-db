@@ -72,6 +72,15 @@ version 0.10.1). Upstream history before that point isn't listed here.
   mempool, so a restart before the tx landed dropped the vote for good. The node
   now clears the flag for all stored events at startup. The local event store
   changes; block execution and the app hash don't.
+- `kwild snapshot create` treats rows inside `COPY ... FROM stdin;` blocks of
+  the `pg_dump` output as data (#66, CF2-kwil-db-1). Before, it switched to
+  parsing validators on any line starting with
+  `COPY kwild_voting.voters ... FROM stdin;`, including a user table row, so
+  one such row followed by another made the command fail with
+  `invalid voter line`. On idOS any EVM key can write one through
+  `set_caller_payer`. User rows starting with `--` and empty rows of
+  single-column tables were also dropped from the snapshot; they're kept now.
+  Block execution and the app hash don't change.
 
 ## 0.12.4 - 2026-11-27
 
