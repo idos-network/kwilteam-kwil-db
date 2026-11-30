@@ -33,7 +33,8 @@ jobs:
         with:
           # Path to file where filters are defined
           filters: .github/filters.yaml
-          #predicate-quantifier: 'every' # check dorny/paths-filter#225
+          # a file counts only if it matches every pattern (include all, then exclude)
+          predicate-quantifier: 'every'
 
   test:
     needs: changes
