@@ -87,6 +87,9 @@ const (
 	// mark list of events as not broadcasted and ready to broadcast.
 	markRebroadcast = `UPDATE ` + schemaName + `.events SET broadcasted = FALSE WHERE id =ANY($1);`
 
+	// resetBroadcasted re-arms every stored event for broadcast. See initializeEventStore.
+	resetBroadcasted = `UPDATE ` + schemaName + `.events SET broadcasted = FALSE WHERE broadcasted;`
+
 	// KV sql
 	kvTableName     = schemaName + `.kv`
 	createKvTblStmt = `
@@ -187,9 +190,36 @@ func initializeEventStore(ctx context.Context, writerDB DB) (*EventStore, error)
 		return nil, err
 	}
 
+	// idOS (IDOS-77): "broadcasted" is set as soon as the vote tx enters the
+	// in-memory mempool, which does not survive a restart. The event row is
+	// deleted in the same consensus tx that applies this node's vote, so a row
+	// still present at startup has no vote on chain and no vote tx in the (now
+	// empty) local mempool. Re-arm all of them, otherwise a vote lost on restart
+	// is never sent again. At worst this resends a vote still pending in peers'
+	// mempools: both txs share a nonce so only one lands, and a vote that does
+	// land twice is ignored (votes are ON CONFLICT DO NOTHING).
+	if err = rearmBroadcasted(ctx, writerDB); err != nil {
+		return nil, fmt.Errorf("failed to reset broadcasted events: %w", err)
+	}
+
 	return &EventStore{
 		eventWriter: writerDB,
 	}, nil
+}
+
+// rearmBroadcasted runs in its own tx: a bare Execute fails on a
+// non-autocommit connection.
+func rearmBroadcasted(ctx context.Context, db sql.TxMaker) error {
+	tx, err := db.BeginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err = tx.Execute(ctx, resetBroadcasted); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func initEventsTables(ctx context.Context, tx sql.DB) error {

@@ -25,6 +25,14 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ## Unreleased
 
+### Fixed
+
+- Validator votes lost on restart are sent again (IDOS-77). A node marked an
+  event `broadcasted` as soon as its vote-ID tx entered the in-memory mempool,
+  so a restart before the tx landed dropped the vote for good. The node now
+  clears the flag for all stored events at startup. The local event store
+  changes; block execution and the app hash don't.
+
 ## 0.12.4 - 2026-11-27
 
 Block execution and the app hash don't change, so validators can upgrade one at
