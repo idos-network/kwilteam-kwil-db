@@ -32,10 +32,18 @@ version 0.10.1). Upstream history before that point isn't listed here.
   transaction with a non-empty chain ID other than this chain's fails with
   `CodeWrongChain` and isn't executed; the rest of the block still runs. Before,
   a proposer could include a transaction a user signed for another chain (for
-  example a testnet) and every validator executed it. This changes block
-  execution (minor version bump): blocks without such a transaction give the
-  same results on both versions, and the mempool already rejects them, so
-  validators can upgrade one at a time. (#60, IDOS-143)
+  example a testnet) and every validator executed it. (#60, IDOS-143)
+
+  This changes block execution (minor version bump), for transactions signed
+  for another chain only. The mempool has always rejected them and the node
+  signs its own transactions with this chain's ID, so an honest leader never
+  proposes one, and blocks without one give the same results on both versions:
+  validators can upgrade one at a time. While versions are mixed, a block that
+  contains such a transaction gives a different app hash on upgraded and older
+  validators, and upgraded validators can halt. Keep the mixed-version window
+  short. A node replaying blocks from before the upgrade fails such a
+  transaction if one was executed then, gets a different app hash and halts;
+  start new nodes from a snapshot taken after the upgrade.
 
 ## 0.12.4 - 2026-11-27
 
