@@ -45,6 +45,14 @@ version 0.10.1). Upstream history before that point isn't listed here.
   transaction if one was executed then, gets a different app hash and halts;
   start new nodes from a snapshot taken after the upgrade.
 
+### Fixed
+
+- P2P: the `/kwil/tx/1.0.0` server stream (`txGetStreamHandler`) now has deadlines:
+  `reqRWTimeout` (5s) to read the request and the block sync `tx_get_timeout`
+  (default 20s) to write the response. Before, a peer that opened the stream
+  and then sent nothing, or never read the reply, held the stream and its
+  goroutine until libp2p dropped the connection (CO48-96).
+
 ## 0.12.4 - 2026-11-27
 
 Block execution and the app hash don't change, so validators can upgrade one at
