@@ -451,7 +451,6 @@ func (pm *PeerMan) startPex(ctx context.Context) {
 					}
 					if pm.addPeerAddrs(peer) {
 						pm.log.Debugf("Found new peer %v, connecting", peerIDStringer(peer.ID))
-						// TODO: connection manager, with limits
 						if err = pm.c.Connect(ctx, peer); err != nil {
 							pm.log.Warnf("Failed to connect to %s: %v", peerIDStringer(peer.ID), CompressDialError(err))
 						}
@@ -881,6 +880,7 @@ func (pm *PeerMan) loadAddrBook() (int, error) {
 				pm.wlMtx.Lock()
 				pm.persistentWhitelist[peerID] = true
 				pm.wlMtx.Unlock()
+				pm.h.ConnManager().Protect(peerID, persistentPeerTag)
 			}
 		}
 
@@ -958,6 +958,10 @@ func (pm *PeerMan) Connect(ctx context.Context, info AddrInfo) error {
 	return CompressDialError(pm.c.Connect(ctx, peer.AddrInfo(info)))
 }
 
+// persistentPeerTag protects connections to persistent whitelisted peers from
+// being trimmed by the connection manager.
+const persistentPeerTag = "kwil-persistent"
+
 func (pm *PeerMan) Allow(p peer.ID) {
 	pm.cg.Allow(p)
 }
@@ -966,6 +970,7 @@ func (pm *PeerMan) AllowPersistent(p peer.ID) {
 	pm.wlMtx.Lock()
 	pm.persistentWhitelist[p] = true
 	pm.wlMtx.Unlock()
+	pm.h.ConnManager().Protect(p, persistentPeerTag)
 	if err := pm.savePeers(); err != nil {
 		pm.log.Errorf("failed to save address book: %v", err)
 	}
@@ -976,6 +981,7 @@ func (pm *PeerMan) Disallow(p peer.ID) {
 	pm.wlMtx.Lock()
 	delete(pm.persistentWhitelist, p)
 	pm.wlMtx.Unlock()
+	pm.h.ConnManager().Unprotect(p, persistentPeerTag)
 	if pm.cg.Disallow(p) {
 		// Disconnect the peer if it is connected
 		pm.log.Infof("Removing disallowed peer %s (%v)", peerIDStringer(p), p)
@@ -1001,16 +1007,38 @@ func (pm *PeerMan) AllowedPersistent() []peer.ID {
 	return peerList
 }
 
-// addPeerAddrs adds a discovered peer to the local peer store.
+// addPeerAddrs adds a discovered peer to the local peer store. The peer comes
+// from PEX, so it's untrusted: it's skipped if the gater doesn't allow it
+// (whitelist in private mode, blacklist), at most maxAddrsPerPeer addresses
+// are kept for it, and a new peer is skipped once the peerstore holds
+// maxDiscoveredPeers peers with addresses.
 func (pm *PeerMan) addPeerAddrs(p peer.AddrInfo) (added bool) {
-	// We may have discovered the address of a whitelisted peer ID.
-	// 	if !pm.cg.IsAllowed(p.ID) {
-	// 		return
-	//  }
+	if !pm.cg.IsAllowed(p.ID) {
+		return false
+	}
+
+	known := pm.ps.Addrs(p.ID)
+	if len(known) == 0 && len(pm.ps.PeersWithAddrs()) >= maxDiscoveredPeers {
+		pm.log.Debugf("Peerstore full (%d peers), skipping discovered peer %v", maxDiscoveredPeers, peerIDStringer(p.ID))
+		return false
+	}
+
+	var addrs []multiaddr.Multiaddr
+	for _, addr := range p.Addrs {
+		if len(known)+len(addrs) >= maxAddrsPerPeer {
+			break
+		}
+		if !multiaddr.Contains(known, addr) && !multiaddr.Contains(addrs, addr) {
+			addrs = append(addrs, addr)
+		}
+	}
+	if len(addrs) == 0 {
+		return false
+	}
 
 	return pm.addPeer(
 		PeerInfo{
-			AddrInfo: AddrInfo(p),
+			AddrInfo: AddrInfo{ID: p.ID, Addrs: addrs},
 			// No known protocols, yet
 		},
 		peerstore.TempAddrTTL,
