@@ -47,6 +47,21 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ### Fixed
 
+- Nested action and extension method calls are limited to 64 levels (the
+  top-level call counts as one). Past that, the call fails with
+  `maximum call depth exceeded` and the transaction fails with
+  `CodeUnknownError`. Before, there was no limit, so a recursive action (for
+  example `boom() { boom(); }`, or two actions calling each other) overflowed
+  the Go stack, a fatal error that `recover()` can't catch, and crashed every
+  node that executed it. Calls in a loop don't add up: each call in a loop body
+  is one level deeper than the loop. (#63, FAB-18)
+
+  This changes block execution (minor version bump), for transactions with more
+  than 64 nested calls only, so blocks without one give the same results on
+  both versions. While versions are mixed, a block that contains such a
+  transaction gives a different app hash on upgraded and older validators (or
+  crashes the older ones, if the recursion doesn't end), so roll it out to all
+  validators together.
 - P2P: the `/kwil/tx/1.0.0` server stream (`txGetStreamHandler`) now has deadlines:
   `reqRWTimeout` (5s) to read the request and the block sync `tx_get_timeout`
   (default 20s) to write the response. Before, a peer that opened the stream

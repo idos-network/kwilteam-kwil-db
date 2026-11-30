@@ -88,14 +88,28 @@ type executionContext struct {
 	savepointCounter int
 	// inAction is true if the execution is currently in an action.
 	inAction bool
+	// callDepth is the number of nested action or extension method calls
+	// this context is in. It is 0 for the top-level call.
+	callDepth int
 }
+
+// maxCallDepth limits nested action and extension method calls. Each nested
+// call recurses in Go, so without a limit a recursive action (for example
+// `boom() { boom(); }`) overflows the goroutine stack, which is a fatal error
+// that recover() can't catch: every node executing it crashes.
+const maxCallDepth = 64
 
 // subscope creates a new subscope execution context.
 // A subscope allows for a new context to exist without
 // modifying the original. Unlike a child, a subscope does not
 // inherit the parent's variables.
 // It is used for when an action calls another action / extension method.
-func (e *executionContext) subscope(namespace string) *executionContext {
+// It fails with engine.ErrCallDepthExceeded past maxCallDepth nested calls.
+func (e *executionContext) subscope(namespace string) (*executionContext, error) {
+	if e.callDepth >= maxCallDepth {
+		return nil, fmt.Errorf("%w: more than %d nested action or extension calls", engine.ErrCallDepthExceeded, maxCallDepth)
+	}
+
 	return &executionContext{
 		engineCtx:      e.engineCtx,
 		scope:          newScope(namespace),
@@ -104,7 +118,8 @@ func (e *executionContext) subscope(namespace string) *executionContext {
 		interpreter:    e.interpreter,
 		logs:           e.logs,
 		inAction:       true,
-	}
+		callDepth:      e.callDepth + 1,
+	}, nil
 }
 
 // checkPrivilege checks that the current user has a privilege,

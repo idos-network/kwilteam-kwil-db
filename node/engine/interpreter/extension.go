@@ -70,7 +70,10 @@ func initializeExtension(ctx context.Context, svc *common.Service, db sql.DB, i 
 					}
 				}
 
-				exec2 := exec.subscope(alias)
+				exec2, err := exec.subscope(alias)
+				if err != nil {
+					return err
+				}
 
 				return method.Handler(exec2.engineCtx, exec2.app(), argVals, func(a []any) error {
 					// if no return is specified for this method, then the callback should never be called
