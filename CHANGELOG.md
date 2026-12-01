@@ -73,9 +73,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
   now clears the flag for all stored events at startup. The local event store
   changes; block execution and the app hash don't.
 - The engine's in-memory state is restored when the database transaction it
-  belongs to rolls back (IDOSAPPS-533, IDOS-71, IDOS-84). The engine rolled back
-  only the in-memory changes of a call that failed: deployed schema, roles and
-  extension caches such as the ERC-20 bridge balances. Where several calls share
+  belongs to rolls back (#70, IDOSAPPS-533, IDOS-71, IDOS-84). The engine
+  rolled back only the in-memory changes of a call that failed: deployed
+  schema, roles and extension caches such as the ERC-20 bridge balances. Where several calls share
   one savepoint, the changes of the calls that succeeded stayed in memory while
   the database dropped them, until the node restarted:
   - An EXECUTE with several argument sets where a later set fails. For example,
