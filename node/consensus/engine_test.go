@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"math/big"
@@ -421,6 +422,8 @@ func TestValidatorStateMachine(t *testing.T) {
 			},
 		},
 		{
+			// The validator voted for blkProp1, so it refuses the later
+			// blkProp2 for the same height, but commits it on a certificate.
 			name: "MultipleBlockProposals",
 			setup: func(t *testing.T) ([]*Config, map[string]ktypes.Validator) {
 				return generateTestCEConfig(t, 2, false)
@@ -436,12 +439,12 @@ func TestValidatorStateMachine(t *testing.T) {
 					},
 				},
 				{
-					name: "blkPropNew",
+					name: "blkPropNew (refused, voted for blkPropOld)",
 					trigger: func(t *testing.T, leader, val *ConsensusEngine) {
 						val.NotifyBlockProposal(blkProp2.blk, leader.pubKey.Bytes(), nil)
 					},
 					verify: func(t *testing.T, leader, val *ConsensusEngine) error {
-						return verifyStatus(t, val, Executed, 0, blkProp2.blkHash)
+						return verifyStatus(t, val, Executed, 0, blkProp1.blkHash)
 					},
 				},
 				{
@@ -529,6 +532,8 @@ func TestValidatorStateMachine(t *testing.T) {
 			},
 		},
 		{
+			// A Reset from the leader rolls the block back but does not undo
+			// the vote: the validator voted for blkProp1 and refuses blkProp2.
 			name: "ValidResetFlow",
 			setup: func(t *testing.T) ([]*Config, map[string]ktypes.Validator) {
 				return generateTestCEConfig(t, 2, false)
@@ -553,12 +558,15 @@ func TestValidatorStateMachine(t *testing.T) {
 					},
 				},
 				{
-					name: "blkPropNew",
+					name: "blkPropNew (refused, voted for blkPropOld)",
 					trigger: func(t *testing.T, leader, val *ConsensusEngine) {
 						val.NotifyBlockProposal(blkProp2.blk, leader.pubKey.Bytes(), nil)
 					},
 					verify: func(t *testing.T, leader, val *ConsensusEngine) error {
-						return verifyStatus(t, val, Executed, 0, blkProp2.blkHash)
+						if _, voted := val.voteLock.conflict(1, zeroHash, blkProp2.blkHash); !voted {
+							return errors.New("expected the vote for blkPropOld to be kept")
+						}
+						return verifyStatus(t, val, Committed, 0, zeroHash)
 					},
 				},
 				{

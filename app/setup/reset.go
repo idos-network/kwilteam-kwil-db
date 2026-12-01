@@ -103,6 +103,11 @@ func ResetCmd() *cobra.Command {
 				leaderFile := config.LeaderUpdatesFilePath(rootDir)
 				os.Remove(leaderFile) // ignore error
 				fmt.Println("Leader file removed", leaderFile)
+
+				// the vote lock belongs to the removed chain
+				voteLockFile := config.VoteLockFilePath(rootDir)
+				os.Remove(voteLockFile) // ignore error
+				fmt.Println("Vote lock file removed", voteLockFile)
 			}
 
 			return nil

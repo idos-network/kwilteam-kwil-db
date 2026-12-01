@@ -123,6 +123,40 @@ version 0.10.1). Upstream history before that point isn't listed here.
   got an app hash mismatch and halted, or failed the sync on a bad merkle root.
   Block announcements and statesync already checked this. Block execution and
   the app hash don't change. (#67, CF2-kwil-db-4)
+- A validator signs an Ack for at most one block per height. Before, when the
+  leader sent a different block for the same height with a later timestamp,
+  the validator dropped the block it had voted for and voted again, so a
+  leader that equivocates could collect Acks for two blocks and commit
+  different blocks at one height on different nodes. (#69, IDOS-125)
+  - Before it sends an Ack, the validator writes the height, parent and block
+    hash to `<root>/vote-lock.json` and syncs it, so a restart doesn't forget
+    the vote. It then refuses other blocks at that height, logs each one once
+    (`Refusing block proposal: already voted for a different block at this
+    height`) and doesn't download them. It still commits any block at that
+    height that comes with a valid commit certificate.
+  - The vote stops binding once the height is committed, or when the node
+    applies `kwild validators replace-leader` at that height and the vote was
+    for the replaced leader's block. A Reset from the leader doesn't release
+    it.
+  - The leader writes its proposal, with the block, to the same file before it
+    broadcasts it. After a restart it proposes that block again, not a new
+    one that the validators which voted would refuse. After a
+    `kwild block reset` the leader proposes a new block, as before.
+  - A validator that hasn't voted yet (still executing) still switches to a
+    later proposal. If validators already voted when the leader's operator
+    runs `kwild block reset`, they refuse the new block, and the network stays
+    at that height when not enough validators are left to reach a majority. To
+    release a vote, stop the node and delete `vote-lock.json`; only do that if
+    the block it voted for can't be committed, since releasing votes is what
+    lets a leader commit two blocks. `kwild setup reset --all` deletes it.
+  - This protects against a lone equivocating leader when the number of
+    validators is even (two majorities share at least two validators, so
+    another one would have to vote twice). With an odd number, two majorities
+    can share only the leader.
+
+  Block execution and the app hash don't change. Upgrade the leader first:
+  an older leader that restarts in the middle of a round proposes a new
+  block, which upgraded validators that voted would refuse.
 
 ## 0.12.4 - 2026-11-27
 

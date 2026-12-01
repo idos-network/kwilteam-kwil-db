@@ -115,6 +115,9 @@ type ConsensusEngine struct {
 	blockStore     BlockStore
 	blockProcessor BlockProcessor
 	commitLog      *commitIntentLog
+	// voteLock is the block this node voted for or proposed at the next
+	// height, so that it never votes for two blocks at one height.
+	voteLock *voteLock
 
 	// protects the mempool access. Block commit and proposal creation, and
 	// QueueTx (external) take this lock to ensure that no new txs are added to
@@ -340,8 +343,15 @@ func New(cfg *Config) (*ConsensusEngine, error) {
 
 	// rethink how this state is initialized
 	var commitLog *commitIntentLog
+	var voteLockPath string
 	if cfg.RootDir != "" {
 		commitLog = newCommitIntentLog(config.CommitIntentFilePath(cfg.RootDir))
+		voteLockPath = config.VoteLockFilePath(cfg.RootDir)
+	}
+
+	vl, err := loadVoteLock(voteLockPath)
+	if err != nil {
+		return nil, fmt.Errorf("error loading the vote lock: %w", err)
 	}
 
 	ce := &ConsensusEngine{
@@ -387,6 +397,7 @@ func New(cfg *Config) (*ConsensusEngine, error) {
 		log:            logger,
 		txSubscribers:  make(map[ktypes.Hash]chan ktypes.TxResult),
 		commitLog:      commitLog,
+		voteLock:       vl,
 	}
 
 	// set it to sentry by default, will be updated in the catchup phase when the engine starts.
@@ -693,6 +704,14 @@ func (ce *ConsensusEngine) applyLeaderUpdates() {
 
 	if !ce.leader.Equals(candidate) {
 		ce.log.Info("Applying leader update", "height", height, "from", hex.EncodeToString(ce.leader.Bytes()), "to", hex.EncodeToString(candidate.Bytes()))
+
+		// The operator replaced the leader at this height, so a vote for the
+		// replaced leader's proposal here no longer binds this node. Without
+		// this, the new leader could not get a block through if the replaced
+		// one went offline after the validators voted for its proposal.
+		if err := ce.voteLock.releaseProposer(height, ce.leader); err != nil {
+			ce.log.Error("Error releasing the vote lock on the leader update", "height", height, "error", err)
+		}
 	}
 
 	ce.leader = ce.leaderUpdates.Candidate
@@ -1007,7 +1026,7 @@ func (ce *ConsensusEngine) reannounceMsgs(ctx context.Context) {
 	if ce.role.Load() == types.RoleValidator {
 		// reannounce the acks, if still waiting for the commit message
 		if ce.state.blkProp != nil && ce.state.blockRes != nil &&
-			!ce.state.blockRes.appHash.IsZero() {
+			!ce.state.blockRes.appHash.IsZero() && ce.state.blockRes.vote != nil {
 			ce.log.Info("Reannouncing ACK", "ack", ce.state.blockRes.ack, "height", ce.state.blkProp.height, "hash", ce.state.blkProp.blkHash)
 			vote := ce.state.blockRes.vote
 			go ce.ackBroadcaster(vote.msg)

@@ -16,7 +16,8 @@ import (
 // Validators should only accept the proposal if they are not currently processing
 // another block and the proposal is for the next block to be processed.
 // If a new proposal for the same height is received, the current proposal execution
-// should be aborted and the new proposal should be processed.
+// should be aborted and the new proposal should be processed, unless this node
+// already voted for a different block at that height (see voteLock).
 // If the leader proposes a new block for already committed heights, the validator should
 // send a Nack to the leader with an OutOfSyncProof, indicating the leader to
 // catchup to the correct height before proposing new blocks.
@@ -93,6 +94,11 @@ func (ce *ConsensusEngine) AcceptProposal(height int64, blkID, prevBlockID types
 
 	if height != ce.stateInfo.height+1 {
 		ce.log.Debug("Block proposal is not for the next height", "blkPropHeight", height, "expected", ce.stateInfo.height+1)
+		return false
+	}
+
+	// Don't download a proposal this node can't vote for.
+	if ce.refuseConflictingProposal(height, ce.stateInfo.lastCommit.blkHash, blkID) {
 		return false
 	}
 
@@ -201,6 +207,13 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 		return nil
 	}
 
+	// Refuse a different block at a height this node already voted on before
+	// it can replace the block voted for. Only a proposal this node has not
+	// voted for yet may be replaced (IDOS-125).
+	if ce.refuseConflictingProposal(blkPropMsg.height, ce.state.lc.blkHash, blkPropMsg.blkHash) {
+		return nil
+	}
+
 	if ce.state.blkProp != nil {
 		if ce.state.blkProp.blkHash == blkPropMsg.blkHash {
 			ce.log.Info("Already processing the block proposal", "height", blkPropMsg.height)
@@ -285,6 +298,12 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 		return err
 	}
 
+	// Record the vote on disk before signing it, so that this node never votes
+	// for another block at this height, even after a restart.
+	if err := ce.voteLock.vote(blkPropMsg.height, ce.state.lc.blkHash, blkPropMsg.blkHash, ce.leader); err != nil {
+		return fmt.Errorf("error recording the vote: %w", err)
+	}
+
 	// Broadcast the result back to the leader
 	ce.log.Debug("Sending ack to the leader", "height", blkPropMsg.height,
 		"hash", blkPropMsg.blkHash, "appHash", ce.state.blockRes.appHash)
@@ -308,6 +327,22 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 	go ce.ackBroadcaster(voteInfo.msg)
 
 	return nil
+}
+
+// refuseConflictingProposal reports whether this node already voted for a block
+// other than blkID at height on parent, so it must not vote for blkID. Each
+// refused proposal is logged once.
+func (ce *ConsensusEngine) refuseConflictingProposal(height int64, parent, blkID types.Hash) bool {
+	voted, ok := ce.voteLock.conflict(height, parent, blkID)
+	if !ok {
+		return false
+	}
+	if ce.voteLock.firstRefusal(blkID) {
+		ce.log.Warn("Refusing block proposal: already voted for a different block at this height. "+
+			"Voting resumes once a block at this height is committed or the leader is replaced.",
+			"height", height, "blockID", blkID, "votedBlockID", voted)
+	}
+	return true
 }
 
 // This is triggered in response to the blockAnn message from the leader.
