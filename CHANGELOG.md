@@ -138,11 +138,15 @@ version 0.10.1). Upstream history before that point isn't listed here.
     when the leader rebroadcasts it.
   - The vote stops binding once the height is committed, or when the node
     applies `kwild validators replace-leader` at that height and the vote was
-    for the replaced leader's block. A Reset from the leader doesn't release
-    it. A validator votes only for blocks signed by the leader it currently
-    follows, so a proposal from the replaced leader that is still queued gets
-    no vote, and the new leader's block replaces the replaced leader's block
-    whatever their timestamps.
+    for the replaced leader's block. That release lasts until a restart: on
+    disk the vote stays until the node votes again, so if the node restarts
+    before the height is committed and doesn't apply the replacement again
+    (a rollback or a later `replace-leader` removes the pending one), the vote
+    binds again. A Reset from the leader doesn't release it. A validator votes
+    only for blocks signed by the leader it currently follows, so a proposal
+    from the replaced leader that is still queued gets no vote, and the new
+    leader's block replaces the replaced leader's block whatever their
+    timestamps.
   - The leader writes its proposal, with the block, to the same file before it
     broadcasts it. After a restart it proposes that block again, not a new
     one that the validators which voted would refuse. After a

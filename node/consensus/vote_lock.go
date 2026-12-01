@@ -37,7 +37,7 @@ var errVoteLocked = errors.New("already voted for a different block at this heig
 //     vote replaces it;
 //   - a leader replacement this node applies at that height (the operator ran
 //     `kwild validators replace-leader`), for a block the replaced leader
-//     proposed;
+//     proposed. This release is in memory only (see releaseProposer);
 //   - an operator deleting the file while the node is stopped.
 //
 // A Reset message from the leader does not release it, since the leader alone
@@ -195,14 +195,21 @@ func (vl *voteLock) release(height int64) error {
 // releaseProposer forgets the vote at height if it is for a block that
 // proposer proposed. A vote this node gave the new leader after the
 // replacement stays, also when the replacement is applied again on restart.
-func (vl *voteLock) releaseProposer(height int64, proposer crypto.PublicKey) error {
+//
+// The record is forgotten in memory only, and stays on disk until the next
+// vote replaces it. After a restart it binds again unless the replacement is
+// applied again: the leader update file does not always last until the height
+// is committed (a rollback or a later update removes it), and the node then
+// follows the replaced leader again.
+func (vl *voteLock) releaseProposer(height int64, proposer crypto.PublicKey) {
 	vl.mtx.Lock()
 	defer vl.mtx.Unlock()
 
 	if vl.cur == nil || vl.cur.Height != height || !bytes.Equal(vl.cur.Proposer, proposer.Bytes()) {
-		return nil
+		return
 	}
-	return vl.releaseLocked()
+	vl.cur = nil
+	vl.refused = types.Hash{}
 }
 
 // releaseLocked forgets the record. It is forgotten in memory even if removing

@@ -84,7 +84,7 @@ func TestVoteLockReleaseWhenRemoveFails(t *testing.T) {
 	// A nonempty directory in place of the file cannot be removed.
 	require.NoError(t, os.Remove(path))
 	require.NoError(t, os.MkdirAll(filepath.Join(path, "x"), 0o755))
-	require.Error(t, vl.releaseProposer(4, leader))
+	require.Error(t, vl.release(4))
 
 	_, locked := vl.conflict(4, parent, b2)
 	require.False(t, locked)
@@ -178,6 +178,32 @@ func TestLeaderReplacementReleasesVoteLock(t *testing.T) {
 	require.True(t, f.accept(ce, b2))
 	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(b2)))
 	requireAck(t, acks, b2)
+}
+
+// The release on a leader replacement does not outlive a restart. If the
+// replacement is not applied again after it (a rollback or a later update
+// removed the leader update file before the height was committed), the node
+// follows the replaced leader again, and the vote binds again: the replaced
+// leader cannot get a second block at that height signed.
+func TestVoteBindsAgainWhenReplacementIsLost(t *testing.T) {
+	ctx := context.Background()
+	f := newLockFixture(t)
+	ce, _, acks := f.engine(t, 1)
+
+	x := f.block(t, 0, f.prev, time.Now().Add(-2*time.Second))
+	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(x)))
+	requireAck(t, acks, x)
+
+	ce.leaderUpdates = &leaderUpdate{Candidate: f.keys[2].Public(), Height: 4}
+	ce.applyLeaderUpdates()
+	_, locked := ce.voteLock.conflict(4, f.prev.Hash(), types.Hash{1})
+	require.False(t, locked, "released while the replacement applies")
+
+	ce, _, acks = f.engine(t, 1) // restart without the leader update
+	y := f.block(t, 0, f.prev, time.Now().Add(-time.Second))
+	require.False(t, f.accept(ce, y))
+	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(y)))
+	requireNoAck(t, acks)
 }
 
 // A proposal from the replaced leader that is processed after the replacement
