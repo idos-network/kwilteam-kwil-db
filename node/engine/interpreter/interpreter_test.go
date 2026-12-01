@@ -830,6 +830,74 @@ func Test_SQL(t *testing.T) {
 				{int64(2)},
 			},
 		},
+		// IDOS-99: order-sensitive aggregates must not depend on the order
+		// Postgres reads rows in. The rows are inserted out of name order, so
+		// an unordered aggregate would return them in heap order.
+		{
+			name: "string_agg ignores physical row order",
+			sql: []string{
+				"INSERT INTO users (id, name, age) VALUES (1, 'Charlie', 30), (2, 'Alice', 30), (3, 'Bob', 30);",
+			},
+			execSQL: "SELECT string_agg(name, ',') FROM users;",
+			results: [][]any{{"Alice,Bob,Charlie"}},
+		},
+		{
+			name: "string_agg DISTINCT is ordered",
+			sql: []string{
+				"INSERT INTO users (id, name, age) VALUES (1, 'Charlie', 30), (2, 'Alice', 30), (3, 'Bob', 30), (4, 'Alice', 30);",
+			},
+			execSQL: "SELECT string_agg(DISTINCT name, ',') FROM users;",
+			results: [][]any{{"Alice,Bob,Charlie"}},
+		},
+		{
+			name: "string_agg DISTINCT with ORDER BY",
+			sql: []string{
+				"INSERT INTO users (id, name, age) VALUES (1, 'Charlie', 30), (2, 'Alice', 30), (3, 'Bob', 30), (4, 'Alice', 30);",
+			},
+			execSQL: "SELECT string_agg(DISTINCT name, ',' ORDER BY name DESC) FROM users;",
+			results: [][]any{{"Charlie,Bob,Alice"}},
+		},
+		{
+			name: "array_agg DISTINCT is ordered",
+			sql: []string{
+				"INSERT INTO users (id, name, age) VALUES (1, 'Charlie', 30), (2, 'Alice', 30), (3, 'Bob', 30), (4, 'Alice', 30);",
+			},
+			execSQL: "SELECT array_agg(DISTINCT name) FROM users;",
+			results: [][]any{{ptrArr("Alice", "Bob", "Charlie")}},
+		},
+		{
+			// a user ORDER BY with ties is completed by the default order
+			name: "aggregate ORDER BY ties are broken by the input",
+			sql: []string{
+				"INSERT INTO users (id, name, age) VALUES (1, 'Charlie', 30), (2, 'Alice', 30), (3, 'Bob', 30), (4, 'Dave', 20);",
+			},
+			execSQL: "SELECT string_agg(name, ',' ORDER BY age DESC), array_agg(name ORDER BY age DESC) FROM users;",
+			results: [][]any{{"Alice,Bob,Charlie,Dave", ptrArr("Alice", "Bob", "Charlie", "Dave")}},
+		},
+		{
+			// CO48-72: as a window function, Postgres rejects the ORDER BY
+			// inside the aggregate, so this fails the same way on every node.
+			name:        "string_agg as a window function is rejected",
+			execSQL:     "SELECT string_agg(name, ',') OVER () FROM users;",
+			errContains: "aggregate ORDER BY is not implemented for window functions",
+		},
+		{
+			name:        "array_agg as a window function is rejected",
+			execSQL:     "SELECT array_agg(name) OVER () FROM users;",
+			errContains: "aggregate ORDER BY is not implemented for window functions",
+		},
+		{
+			// 'Alice' and 'alice' are equal under nocase, so their order (and
+			// with DISTINCT, which one is kept) would be up to Postgres
+			name:        "string_agg with COLLATE is rejected",
+			execSQL:     "SELECT string_agg(name COLLATE nocase, ',') FROM users;",
+			errContains: `"string_agg" cannot be used in a statement that uses COLLATE`,
+		},
+		{
+			name:        "array_agg DISTINCT with COLLATE in a subquery is rejected",
+			execSQL:     "SELECT array_agg(DISTINCT n) FROM (SELECT name COLLATE nocase AS n FROM users) s;",
+			errContains: `"array_agg" cannot be used in a statement that uses COLLATE`,
+		},
 		{
 			// this is a regression test for a previous bug
 			// https://github.com/trufnetwork/kwil-db/issues/1503

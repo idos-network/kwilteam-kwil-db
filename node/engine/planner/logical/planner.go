@@ -69,6 +69,19 @@ func CreateLogicalPlan(statement *parse.SQLStatement, tables GetTableFunc,
 		return nil, err
 	}
 
+	// The nocase collation is nondeterministic: 'Alice' and 'alice' are equal
+	// under it, so an order-sensitive aggregate over such values leaves their
+	// order (and, with DISTINCT, which one is kept) to Postgres, and that can
+	// differ per node. It can't be fixed in the generated SQL: with DISTINCT,
+	// Postgres only allows ORDER BY on the arguments, and Postgres 16 ignores a
+	// tie-breaker on the same column with another collation (such as "C") in a
+	// presorted aggregate. A collation can only come from COLLATE in the
+	// statement itself, since columns have none, so the two are not allowed
+	// together (IDOS-99).
+	if ctx.usesCollate && ctx.orderSensitiveAgg != "" {
+		return nil, fmt.Errorf(`%w: "%s" cannot be used in a statement that uses COLLATE`, ErrIllegalAggregate, ctx.orderSensitiveAgg)
+	}
+
 	return &AnalyzedPlan{
 		Plan: plan,
 		CTEs: ctx.CTEPlans,
@@ -135,6 +148,11 @@ type planContext struct {
 	applyDefaultOrdering bool
 	// defaultNamespace is the default namespace (schema in Postgres) for all tables.
 	defaultNamespace string
+	// usesCollate is set once the statement uses COLLATE, and orderSensitiveAgg
+	// to the name of an order-sensitive aggregate in it. A statement can't have
+	// both; see CreateLogicalPlan.
+	usesCollate       bool
+	orderSensitiveAgg string
 }
 
 // scopeContext contains information about the current scope of the query.
@@ -1261,6 +1279,9 @@ func (s *scopeContext) exprWithAggRewrite(node parse.Expression, currentRel *Rel
 		// if it is an aggregate function, we need to handle it differently
 		// now we need to apply rules depending on if it is aggregate or not
 		if aggFn, ok := funcDef.(*engine.AggregateFunctionDefinition); ok {
+			if aggFn.OrderSensitive {
+				s.plan.orderSensitiveAgg = node.Name
+			}
 			expr, field, err := s.onAggregateFuncExpr(node, aggFn, groupingTerms)
 			if err != nil {
 				return nil, nil, false, err
@@ -1713,6 +1734,7 @@ func (s *scopeContext) exprWithAggRewrite(node parse.Expression, currentRel *Rel
 		// otherwise, return the error
 		return nil, nil, false, err
 	case *parse.ExpressionCollate:
+		s.plan.usesCollate = true
 		expr, field, err := rExpr(node.Expression)
 		if err != nil {
 			return nil, nil, false, err

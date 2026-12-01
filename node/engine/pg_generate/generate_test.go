@@ -36,12 +36,12 @@ func Test_PgGenerate(t *testing.T) {
 		{
 			name: "array_agg with order by",
 			sql:  "SELECT array_agg(name ORDER BY id ASC) FROM users;",
-			want: "SELECT array_agg(name ORDER BY id ASC) FROM users;",
+			want: "SELECT array_agg(name ORDER BY id ASC, name) FROM users;",
 		},
 		{
 			name: "array_agg with multiple order by terms",
 			sql:  "SELECT array_agg(name ORDER BY age DESC, name ASC) FROM users;",
-			want: "SELECT array_agg(name ORDER BY age DESC, name ASC) FROM users;",
+			want: "SELECT array_agg(name ORDER BY age DESC, name ASC, name) FROM users;",
 		},
 		{
 			name: "array_agg without order by (default behavior)",
@@ -460,19 +460,59 @@ func Test_OrderBySafeInsertion(t *testing.T) {
 		want string
 	}{
 		{
-			name: "aggregate with explicit ORDER BY replaces default",
+			// the default order stays as a tie-breaker, so ties in id
+			// cannot leave the order to Postgres (IDOS-99)
+			name: "aggregate with explicit ORDER BY keeps default as tie-breaker",
 			sql:  "SELECT array_agg(name ORDER BY id DESC) FROM users;",
-			want: "\nSELECT array_agg(name ORDER BY id DESC)\nFROM users\n;",
+			want: "\nSELECT array_agg(name ORDER BY id DESC, name)\nFROM users\n;",
 		},
 		{
 			name: "aggregate with multiple ORDER BY terms",
 			sql:  "SELECT array_agg(name ORDER BY age DESC, name ASC) FROM users;",
-			want: "\nSELECT array_agg(name ORDER BY age DESC, name ASC)\nFROM users\n;",
+			want: "\nSELECT array_agg(name ORDER BY age DESC, name ASC, name)\nFROM users\n;",
 		},
 		{
 			name: "aggregate without explicit ORDER BY uses default",
 			sql:  "SELECT array_agg(name) FROM users;",
 			want: "\nSELECT array_agg(name ORDER BY name)\nFROM users\n;",
+		},
+		{
+			name: "array_agg DISTINCT is ordered",
+			sql:  "SELECT array_agg(DISTINCT name) FROM users;",
+			want: "\nSELECT array_agg(DISTINCT name ORDER BY name)\nFROM users\n;",
+		},
+		{
+			name: "string_agg is ordered by value and delimiter",
+			sql:  "SELECT string_agg(name, ', ') FROM users;",
+			want: "\nSELECT string_agg(name, ', ' ORDER BY name, ', ')\nFROM users\n;",
+		},
+		{
+			name: "string_agg DISTINCT is ordered",
+			sql:  "SELECT string_agg(DISTINCT name, sep) FROM users;",
+			want: "\nSELECT string_agg(DISTINCT (name)::TEXT, (sep)::TEXT ORDER BY (name)::TEXT, (sep)::TEXT)\nFROM users\n;",
+		},
+		{
+			name: "string_agg with explicit ORDER BY keeps default as tie-breaker",
+			sql:  "SELECT string_agg(name, ', ' ORDER BY age DESC) FROM users;",
+			want: "\nSELECT string_agg(name, ', ' ORDER BY age DESC, name, ', ')\nFROM users\n;",
+		},
+		{
+			name: "string_agg delimiter with parentheses",
+			sql:  "SELECT string_agg(name, ')(' ORDER BY age) FROM users;",
+			want: "\nSELECT string_agg(name, ')(' ORDER BY age, name, ')(')\nFROM users\n;",
+		},
+		{
+			name: "string_agg delimiter containing ORDER BY and a quote",
+			sql:  `SELECT string_agg(name, ' ORDER BY \'x' ORDER BY age) FROM users;`,
+			want: "\nSELECT string_agg(name, ' ORDER BY \\''x' ORDER BY age, name, ' ORDER BY \\''x')\nFROM users\n;",
+		},
+		{
+			// Postgres rejects an ORDER BY inside a window aggregate, so this
+			// fails the same way on every node instead of returning rows in
+			// an order Postgres picks (CO48-72).
+			name: "string_agg as a window function is ordered",
+			sql:  "SELECT string_agg(name, ',') OVER () FROM users;",
+			want: "\nSELECT string_agg(name, ',' ORDER BY name, ',') OVER ()\nFROM users\n;",
 		},
 		{
 			name: "count aggregate with query-level ORDER BY",

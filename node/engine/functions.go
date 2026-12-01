@@ -844,12 +844,16 @@ var (
 				a2.IsArray = true
 				return a2, nil
 			},
+			// The result depends on the order of the input rows, which Postgres
+			// does not fix, so every form orders by the input. A user ORDER BY
+			// is put in front of this one by the SQL generator (IDOS-99).
 			PGFormatFunc: func(inputs []string, distinct bool) (string, error) {
 				if distinct {
-					return fmt.Sprintf("array_agg(DISTINCT %s)", inputs[0]), nil
+					return fmt.Sprintf("array_agg(DISTINCT %s ORDER BY %s)", inputs[0], inputs[0]), nil
 				}
 				return fmt.Sprintf("array_agg(%s ORDER BY %s)", inputs[0], inputs[0]), nil
 			},
+			OrderSensitive: true,
 		},
 		"string_agg": &AggregateFunctionDefinition{
 			ValidateArgsFunc: func(args []*types.DataType) (*types.DataType, error) {
@@ -871,15 +875,23 @@ var (
 
 				return types.TextType, nil
 			},
+			// Like array_agg, the result depends on the input order, so it is
+			// ordered by both arguments: the delimiter can differ per row, and
+			// it is written before each value after the first (IDOS-99).
 			PGFormatFunc: func(inputs []string, distinct bool) (string, error) {
 				if len(inputs) != 2 {
 					return "", fmt.Errorf("string_agg requires exactly 2 arguments, got %d", len(inputs))
 				}
 				if distinct {
-					return fmt.Sprintf("string_agg(DISTINCT %s, %s)", inputs[0], inputs[1]), nil
+					// With DISTINCT, Postgres requires each ORDER BY term to
+					// match an argument. A bare literal such as ',' is text as
+					// an argument but unknown in ORDER BY, so it would not
+					// match. Both arguments are TEXT, so the casts change nothing else.
+					return fmt.Sprintf("string_agg(DISTINCT (%s)::TEXT, (%s)::TEXT ORDER BY (%s)::TEXT, (%s)::TEXT)", inputs[0], inputs[1], inputs[0], inputs[1]), nil
 				}
-				return fmt.Sprintf("string_agg(%s, %s)", inputs[0], inputs[1]), nil
+				return fmt.Sprintf("string_agg(%s, %s ORDER BY %s, %s)", inputs[0], inputs[1], inputs[0], inputs[1]), nil
 			},
+			OrderSensitive: true,
 		},
 		"avg": &AggregateFunctionDefinition{
 			ValidateArgsFunc: func(args []*types.DataType) (*types.DataType, error) {
@@ -1096,6 +1108,10 @@ type AggregateFunctionDefinition struct {
 	// For example, the function `sum` would format the inputs as `sum($1)`.
 	// It can also format the inputs with DISTINCT. If no inputs are given, it is a *.
 	PGFormatFunc func(inputs []string, distinct bool) (string, error)
+	// OrderSensitive is true if the result depends on the order of the input
+	// rows. The planner rejects such an aggregate in a statement that uses
+	// COLLATE (IDOS-99).
+	OrderSensitive bool
 	// We currently don't need to evaluate aggregates since they are handled by the engine.
 }
 
