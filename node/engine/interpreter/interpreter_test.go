@@ -887,6 +887,18 @@ func Test_SQL(t *testing.T) {
 			errContains: "aggregate ORDER BY is not implemented for window functions",
 		},
 		{
+			// 'Alice' and 'alice' are equal under nocase, so their order (and
+			// with DISTINCT, which one is kept) would be up to Postgres
+			name:        "string_agg with COLLATE is rejected",
+			execSQL:     "SELECT string_agg(name COLLATE nocase, ',') FROM users;",
+			errContains: `"string_agg" cannot be used in a statement that uses COLLATE`,
+		},
+		{
+			name:        "array_agg DISTINCT with COLLATE in a subquery is rejected",
+			execSQL:     "SELECT array_agg(DISTINCT n) FROM (SELECT name COLLATE nocase AS n FROM users) s;",
+			errContains: `"array_agg" cannot be used in a statement that uses COLLATE`,
+		},
+		{
 			// this is a regression test for a previous bug
 			// https://github.com/trufnetwork/kwil-db/issues/1503
 			name: "insert with select, without all columns",

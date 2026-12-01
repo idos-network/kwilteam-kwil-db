@@ -853,6 +853,7 @@ var (
 				}
 				return fmt.Sprintf("array_agg(%s ORDER BY %s)", inputs[0], inputs[0]), nil
 			},
+			OrderSensitive: true,
 		},
 		"string_agg": &AggregateFunctionDefinition{
 			ValidateArgsFunc: func(args []*types.DataType) (*types.DataType, error) {
@@ -890,6 +891,7 @@ var (
 				}
 				return fmt.Sprintf("string_agg(%s, %s ORDER BY %s, %s)", inputs[0], inputs[1], inputs[0], inputs[1]), nil
 			},
+			OrderSensitive: true,
 		},
 		"avg": &AggregateFunctionDefinition{
 			ValidateArgsFunc: func(args []*types.DataType) (*types.DataType, error) {
@@ -1106,6 +1108,10 @@ type AggregateFunctionDefinition struct {
 	// For example, the function `sum` would format the inputs as `sum($1)`.
 	// It can also format the inputs with DISTINCT. If no inputs are given, it is a *.
 	PGFormatFunc func(inputs []string, distinct bool) (string, error)
+	// OrderSensitive is true if the result depends on the order of the input
+	// rows. The planner rejects such an aggregate in a statement that uses
+	// COLLATE (IDOS-99).
+	OrderSensitive bool
 	// We currently don't need to evaluate aggregates since they are handled by the engine.
 }
 

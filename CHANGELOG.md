@@ -67,14 +67,22 @@ version 0.10.1). Upstream history before that point isn't listed here.
   rows in an order Postgres picked. Literals in a `string_agg` delimiter
   (such as `')'` or `' ORDER BY '`) no longer break a user `ORDER BY`.
 
+  A statement that uses `COLLATE` can't use `string_agg` or `array_agg` any
+  more; it fails with `illegal aggregate: "string_agg" cannot be used in a
+  statement that uses COLLATE`. Under the `nocase` collation, `'Alice'` and
+  `'alice'` are equal, so their order, and with `DISTINCT` which one is kept,
+  would still be up to Postgres. Ordering by the arguments can't break that
+  tie, and a collation can only come from `COLLATE` in the statement itself.
+
   This changes block execution (minor version bump), for statements that use
-  `string_agg`, or `array_agg` with `DISTINCT` or with an `ORDER BY` that has
-  ties. No idOS action does, and raw statements are admitted from the database
-  owner only. While versions are mixed, a block that contains such a statement
-  can give a different app hash on upgraded and older validators, so roll it
-  out to all validators together. A node replaying blocks from before the
-  upgrade can get a different app hash if such a statement ran then; start new
-  nodes from a snapshot taken after the upgrade.
+  `string_agg`, or `array_agg` with `DISTINCT`, with an `ORDER BY` that has
+  ties or together with `COLLATE`. No idOS action does, and raw statements are
+  admitted from the database owner only. While versions are mixed, a block
+  that contains such a statement can give a different app hash on upgraded and
+  older validators, so roll it out to all validators together. A node
+  replaying blocks from before the upgrade can get a different app hash if
+  such a statement ran then; start new nodes from a snapshot taken after the
+  upgrade.
 - Nested action and extension method calls are limited to 64 levels (the
   top-level call counts as one). Past that, the call fails with
   `maximum call depth exceeded` and the transaction fails with
