@@ -497,6 +497,38 @@ var acctsTestCases = []acctsTestCase{
 	},
 }
 
+// Test_RollbackDiscardsCachedBlockRows checks that an account created in a
+// block that is rolled back doesn't stay in the records cache (FAB-16).
+func Test_RollbackDiscardsCachedBlockRows(t *testing.T) {
+	ctx := context.Background()
+	db := newDB()
+	a := &Accounts{
+		records: lru.NewMap[string, *types.Account](2),
+		updates: make(map[string]*types.Account),
+		log:     log.DiscardLogger,
+	}
+
+	// The block's first tx creates the account with nonce 1.
+	require.NoError(t, a.Spend(ctx, db, account1, big.NewInt(0), 1))
+
+	// A later tx in the same block reads the account through the block tx,
+	// which sees the uncommitted row and caches it.
+	acct, err := a.GetAccount(ctx, db, account1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), acct.Nonce)
+
+	// The block is discarded: the DB tx rolls back, then Accounts.Rollback.
+	delete(db.accts, acctMapKey(account1))
+	a.Rollback()
+
+	acct, err = a.GetAccount(ctx, db, account1)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), acct.Nonce)
+
+	// Replaying the block's first tx with nonce 1 is accepted.
+	require.NoError(t, a.Spend(ctx, db, account1, big.NewInt(0), 1))
+}
+
 func Test_Accounts(t *testing.T) {
 	for _, tc := range acctsTestCases {
 		t.Run(tc.name, func(t *testing.T) {

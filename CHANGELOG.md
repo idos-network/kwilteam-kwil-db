@@ -72,6 +72,47 @@ version 0.10.1). Upstream history before that point isn't listed here.
   mempool, so a restart before the tx landed dropped the vote for good. The node
   now clears the flag for all stored events at startup. The local event store
   changes; block execution and the app hash don't.
+- Accounts: `Accounts.Rollback` now clears the account cache (#64, FAB-16).
+  `GetAccount` reads through the block transaction, so an account created in a
+  block could be cached before the block committed. If the block was then
+  discarded (a consensus reset or rollback), the cache kept the account, with
+  its nonce and balance, until the node restarted. That node then rejected the
+  account's replayed nonce-1 transaction and diverged from the others. After a
+  rollback the cache refills from the database. Block execution and the app
+  hash don't change.
+- `kwild snapshot create` treats rows inside `COPY ... FROM stdin;` blocks of
+  the `pg_dump` output as data (#66, CF2-kwil-db-1). Before, it switched to
+  parsing validators on any line starting with
+  `COPY kwild_voting.voters ... FROM stdin;`, including a user table row, so
+  one such row followed by another made the command fail with
+  `invalid voter line`. On idOS any EVM key can write one through
+  `set_caller_payer`. User rows starting with `--` and empty rows of
+  single-column tables were also dropped from the snapshot; they're kept now.
+  Block execution and the app hash don't change.
+
+### Security
+
+- Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
+  one response of under 1 MB added thousands of attacker-chosen peers.
+  (CO48-97, #65)
+  - A PEX response carries at most 200 peers. A node sends a random 200 of its
+    connected peers, and a receiver ignores the rest.
+  - At most 8 addresses are kept for a discovered peer, and the node dials a
+    discovered peer only at the addresses it kept.
+  - Once the peerstore holds 1000 peers with addresses, new discovered peers
+    are skipped, unless they were added explicitly (persistent, whitelisted,
+    validator or bootnode peers). Peers from the address book aren't limited.
+  - Discovered peers go through the connection gater again: in private mode
+    only whitelisted peers are stored, and blacklisted peers never are.
+- The libp2p connection manager is on. With `low = max(60, 2 ×
+  target_connections)`, it trims connections above `low + 40` down to `low`.
+  It drops crawlers and peers without the required protocols first, and never
+  persistent whitelisted peers. New connections have a one-minute grace period.
+  A disconnected peer is reconnected right away only while the node is below
+  `target_connections` or if the peer was added explicitly; otherwise the
+  regular peer maintenance reconnects when needed. (CO48-97, #65)
+
+  P2P only: block execution and the app hash don't change.
 - Block sync by height checks the block a peer sends before using it: the
   block must be at the requested height, hash to the block hash in the
   response, and its transactions must match the header (count and merkle root).
@@ -81,7 +122,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
   commit info with another body, and a syncing or catching-up node executed it,
   got an app hash mismatch and halted, or failed the sync on a bad merkle root.
   Block announcements and statesync already checked this. Block execution and
-  the app hash don't change. (CF2-kwil-db-4)
+  the app hash don't change. (#67, CF2-kwil-db-4)
 
 ## 0.12.4 - 2026-11-27
 

@@ -207,6 +207,18 @@ func (g *WhitelistGater) Allowed() []peer.ID {
 	return allowed
 }
 
+// IsWhitelisted reports whether p was added to the whitelist (configured,
+// validator, bootnode or admin), whether or not the whitelist is enforced. It
+// doesn't check the blacklist.
+func (g *WhitelistGater) IsWhitelisted(p peer.ID) bool {
+	if g == nil {
+		return false
+	}
+	g.mtx.RLock()
+	defer g.mtx.RUnlock()
+	return g.permitted[p]
+}
+
 // IsAllowed indicates if a peer is in the whitelist and not blacklisted.
 // This is mainly for the connmgr.ConnectionGater methods.
 func (g *WhitelistGater) IsAllowed(p peer.ID) bool {
