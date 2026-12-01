@@ -137,6 +137,47 @@ version 0.10.1). Upstream history before that point isn't listed here.
   broadcast gets the first result. Block execution and the app hash don't
   change.
 
+- The engine's in-memory state is restored when the database transaction it
+  belongs to rolls back (#70, IDOSAPPS-533, IDOS-71, IDOS-84). The engine
+  rolled back only the in-memory changes of a call that failed: deployed
+  schema, roles and extension caches such as the ERC-20 bridge balances. Where several calls share
+  one savepoint, the changes of the calls that succeeded stayed in memory while
+  the database dropped them, until the node restarted:
+  - An EXECUTE with several argument sets where a later set fails. For example,
+    `lock` on a bridge instance with `[[1], [-1]]` left the bridge's in-memory
+    balance one unit above `reward_instances.balance` on every node, and a
+    withdrawal of the whole bridge balance (`request_balance_withdrawal`)
+    then failed (IDOSAPPS-533).
+  - A resolution that fails after changing an extension cache (IDOS-71).
+  - A block that fails to execute or is rolled back (discarded proposal).
+    `TxApp.Rollback` didn't restore the engine, and a failed `ExecuteBlock`
+    didn't roll back the TxApp state (accounts, validators) or the pending
+    parameter updates at all (IDOS-84).
+
+  The interpreter gets `Snapshot()`, which copies its in-memory state and
+  returns a function that restores it. TxApp takes a snapshot before the
+  savepoint of each transaction and of each resolution and restores it when
+  that savepoint doesn't commit (error, failed commit, panic) or, for a
+  transaction, when the enclosing transaction of the spend fails to commit.
+  `TxApp.Begin`, now called by `ExecuteBlock`, takes one for the block, which
+  `TxApp.Rollback` restores and `TxApp.Commit` drops. A failed `ExecuteBlock`
+  now rolls back the TxApp state and the chain context the same way as
+  `BlockProcessor.Rollback`. Each transaction makes one more copy of the
+  engine state; each call already made one.
+
+  This changes block execution (minor version bump), only after such a failed
+  transaction, resolution or block: the in-memory state now matches the
+  database, where before it could be ahead of it. Roll it out to all
+  validators together (stop them all, upgrade, start). While versions are
+  mixed, any user can make the older validators drift again with a failing
+  EXECUTE like the one above, and a later transaction that reads the bridge's
+  in-memory balance (`issue`, `unlock`, `request_balance_withdrawal`) can then
+  succeed on older validators and fail on upgraded ones, which gives a
+  different app hash. A node replaying blocks from before the upgrade can get
+  a different app hash if such a failure was followed by a transaction that
+  read the drifted state; start new nodes from a snapshot taken after the
+  upgrade.
+
 ### Security
 
 - Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,

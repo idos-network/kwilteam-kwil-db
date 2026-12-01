@@ -168,6 +168,8 @@ func (d *baseRoute) Execute(ctx *common.TxContext, router *TxApp, db sql.DB, tx 
 		}
 		return txRes(spend, code, "", err)
 	}
+	// Set once tx2 begins; see the snapshot below.
+	restoreEngine := func() {}
 	defer func() {
 		// Always Commit the outer transaction to ensure account updates.
 		// Failures in route-specific queries are isolated with a nested
@@ -175,6 +177,8 @@ func (d *baseRoute) Execute(ctx *common.TxContext, router *TxApp, db sql.DB, tx 
 		err := dbTx.Commit(ctx.Ctx) // must not fail this or user spend is reverted
 		if err != nil {
 			router.service.Logger.Error("failed to commit DB tx for the spend", err)
+			// tx2 went with it, so its engine changes must go as well.
+			restoreEngine()
 		}
 	}()
 
@@ -190,6 +194,20 @@ func (d *baseRoute) Execute(ctx *common.TxContext, router *TxApp, db sql.DB, tx 
 		return txRes(spend, types.CodeUnknownError, "", err)
 	}
 	defer tx2.Rollback(ctx.Ctx) // no-op if Commit succeeded
+
+	// The engine rolls back the in-memory changes of a failing call only, so
+	// with several calls in tx2 (an EXECUTE with several argument sets), the
+	// changes of the calls that succeeded would stay in memory after tx2
+	// rolls back: deployed schema, ERC-20 bridge balances (IDOSAPPS-533).
+	// Restore the engine unless tx2 and the outer transaction commit,
+	// including on a panic.
+	restoreEngine = router.engineSnapshot()
+	tx2Committed := false
+	defer func() {
+		if !tx2Committed {
+			restoreEngine()
+		}
+	}()
 
 	app := &common.App{
 		Service:    svc,
@@ -215,6 +233,7 @@ func (d *baseRoute) Execute(ctx *common.TxContext, router *TxApp, db sql.DB, tx 
 	if err != nil {
 		return response(types.CodeUnknownError, log, err)
 	}
+	tx2Committed = true
 
 	return response(types.CodeOk, log, nil)
 }
