@@ -96,8 +96,10 @@ version 0.10.1). Upstream history before that point isn't listed here.
   committed the transaction in between, the request waited for the full
   broadcast timeout and failed with `CodeTxTimeoutCommit`. The node now
   subscribes first. A second waiting broadcast of the same transaction still
-  fails with `transaction already exists`. Block execution and the app hash
-  don't change.
+  fails with `transaction already exists`. Commit no longer blocks if a block
+  repeats a waited-for transaction (only a faulty leader proposes one): the
+  broadcast gets the first result. Block execution and the app hash don't
+  change.
 
 ### Security
 

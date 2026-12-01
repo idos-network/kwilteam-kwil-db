@@ -78,6 +78,31 @@ func TestBroadcastTxSyncUnsubscribesRejectedTx(t *testing.T) {
 	require.Empty(t, ce.txSubscribers)
 }
 
+// A block that repeats a tx must not block commit while the broadcast waiting
+// for it can't read yet (it may be in QueueTx, waiting for mempoolMtx). The
+// first result is kept.
+func TestNotifyTxSubscriberDoesNotBlock(t *testing.T) {
+	ce, _ := broadcastTestEngine()
+	tx := broadcastTestTx()
+	ch, err := ce.SubscribeTx(tx.Hash())
+	require.NoError(t, err)
+
+	first := ktypes.TxResult{Code: uint32(ktypes.CodeOk), Log: "first"}
+	done := make(chan struct{})
+	go func() {
+		ce.notifyTxSubscriber(tx.Hash(), first)
+		ce.notifyTxSubscriber(tx.Hash(), ktypes.TxResult{Log: "second"})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("notifyTxSubscriber blocked on a full subscriber channel")
+	}
+	require.Equal(t, first, <-ch)
+	require.Empty(t, ch)
+}
+
 // A second sync broadcast of a tx that is already waiting for its commit gets
 // the error of a tx already in the mempool and keeps the first subscription.
 func TestBroadcastTxSyncDuplicateWaiter(t *testing.T) {

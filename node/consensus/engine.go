@@ -1245,13 +1245,18 @@ func (ce *ConsensusEngine) UnsubscribeTx(txHash ktypes.Hash) {
 }
 
 // notifyTxSubscriber sends the result of a committed tx to the broadcast
-// waiting for it, if any.
+// waiting for it, if any. It never blocks: commit calls it with mempoolMtx
+// held, and the subscriber may itself be waiting for that lock in QueueTx. If
+// a block repeats the tx, the first result is kept and later ones are dropped.
 func (ce *ConsensusEngine) notifyTxSubscriber(txHash ktypes.Hash, res ktypes.TxResult) {
 	ce.subMtx.Lock()
 	defer ce.subMtx.Unlock()
 
 	if subChan, ok := ce.txSubscribers[txHash]; ok {
-		subChan <- res
+		select {
+		case subChan <- res:
+		default: // the buffer already holds a result for this tx
+		}
 	}
 }
 
