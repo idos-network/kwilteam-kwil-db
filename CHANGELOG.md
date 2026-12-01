@@ -44,6 +44,23 @@ version 0.10.1). Upstream history before that point isn't listed here.
   short. A node replaying blocks from before the upgrade fails such a
   transaction if one was executed then, gets a different app hash and halts;
   start new nodes from a snapshot taken after the upgrade.
+- The changeset hash in the app hash tells all row changes apart (IDOS-29).
+  Each change from the WAL is encoded to bytes for the hash. Column values were
+  concatenated without their lengths (the length was computed and dropped), so
+  the rows `("x", "ty")` and `("xt", "y")` gave the same bytes, and two nodes
+  whose tables differed like that agreed on the app hash. Relation names had no
+  length either, and the message type wasn't encoded: an insert into `tO` could
+  encode like a delete from `t`, and truncating `b` and `c` like truncating a
+  table named `bds_a.c`. Now each message starts with its pgoutput type
+  (`I`/`U`/`D`/`T`), and relation names and column values have a `uint32`
+  length prefix (`node/pg/repl.go`).
+
+  This changes the app hash of every block that writes to a `ds_*` table, and
+  there is no activation height: all validators must switch at the same height
+  (stop them, upgrade, start). Mixed versions disagree on the first block with
+  a write. A node can't replay blocks from before the upgrade (block sync from
+  genesis, for example) and halts on the first one with a write; start new
+  nodes from a snapshot taken after the upgrade.
 
 ### Fixed
 

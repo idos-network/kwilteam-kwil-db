@@ -19,7 +19,6 @@ package pg
 // See monitoring_backup/ directory for initial implementation that can be refined
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -585,8 +584,21 @@ func tuplColVals(cols []*pglogrepl.TupleDataColumn, rel *pglogrepl.RelationMessa
 
 // The following encodings of the insert/update/delete/truncate messages
 // directly affect the commit hash and are thus consensus code. Edit with care.
+//
+// Two different changes must never encode to the same bytes, or the commit
+// hash (and so the app hash) can't tell them apart. So each message starts
+// with its pgoutput message type, and every variable-length field (relation
+// name, column value) has a length prefix. Before, values were concatenated
+// without one, and the rows ("x", "ty") and ("xt", "y") hashed the same
+// (IDOS-29).
 
 var pgIntCoder = binary.BigEndian
+
+// appendLenPrefixed appends b to data after its length as a uint32.
+func appendLenPrefixed(data, b []byte) []byte {
+	data = pgIntCoder.AppendUint32(data, uint32(len(b)))
+	return append(data, b...)
+}
 
 func encodeTupleData(td *pglogrepl.TupleData) []byte {
 	if td == nil {
@@ -599,42 +611,46 @@ func encodeTupleData(td *pglogrepl.TupleData) []byte {
 
 		switch col.DataType {
 		case pglogrepl.TupleDataTypeText, pglogrepl.TupleDataTypeBinary:
-			pgIntCoder.AppendUint32(data, col.Length) // len(col.Data)
-			data = append(data, col.Data...)
+			data = appendLenPrefixed(data, col.Data)
 		case pglogrepl.TupleDataTypeNull, pglogrepl.TupleDataTypeToast:
 		}
 	}
 	return data
 }
 
+// encodeMsgHeader starts a message with its type and relation name. The name,
+// not the RelationID, is used because the ID depends on the deployment.
+func encodeMsgHeader(msgType pglogrepl.MessageType, relName string) []byte {
+	return appendLenPrefixed([]byte{byte(msgType)}, []byte(relName))
+}
+
 func encodeInsertMsg(relName string, im *pglogrepl.InsertMessage) []byte {
-	data := []byte(relName) // RelationID is dependent on the deployment
+	data := encodeMsgHeader(pglogrepl.MessageTypeInsert, relName)
 	return append(data, encodeTupleData(im.Tuple)...)
 }
 
 func encodeUpdateMsg(relName string, um *pglogrepl.UpdateMessage) []byte {
-	data := []byte(relName) // RelationID is dependent on the deployment
+	data := encodeMsgHeader(pglogrepl.MessageTypeUpdate, relName)
 	data = append(data, um.OldTupleType)
 	data = append(data, encodeTupleData(um.OldTuple)...)
 	return append(data, encodeTupleData(um.NewTuple)...)
 }
 
 func encodeDeleteMsg(relName string, um *pglogrepl.DeleteMessage) []byte {
-	data := []byte(relName) // RelationID is dependent on the deployment
+	data := encodeMsgHeader(pglogrepl.MessageTypeDelete, relName)
 	data = append(data, um.OldTupleType)
 	return append(data, encodeTupleData(um.OldTuple)...)
 }
 
 func encodeTruncateMsg(rels map[uint32]*pglogrepl.RelationMessageV2, tm *pglogrepl.TruncateMessage) []byte {
-	var buf bytes.Buffer
-	buf.WriteByte(tm.Option)
+	data := []byte{byte(pglogrepl.MessageTypeTruncate), tm.Option}
 	for _, rid := range tm.RelationIDs {
 		rel, ok := rels[rid]
 		if !ok {
 			continue // not a relevant relation
 		}
 		relName := rel.Namespace + "." + rel.RelationName
-		buf.WriteString(relName)
+		data = appendLenPrefixed(data, []byte(relName))
 	}
-	return buf.Bytes()
+	return data
 }

@@ -92,7 +92,8 @@ func Test_repl(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantCommitHash, _ := hex.DecodeString("d42916cd1980b7370b9adca989af0a4c5ad7e31544fd795cbfa8c2e11556d85a")
+	// Changed when the message encodings got length prefixes (IDOS-29).
+	wantCommitHash, _ := hex.DecodeString("db8827ed53f81b4c8df46930679e1d56c2c7a7f73df118eb07fb8b3042bc0d45")
 
 	var wg sync.WaitGroup
 	wg.Add(1)
