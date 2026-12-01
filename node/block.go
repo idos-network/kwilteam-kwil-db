@@ -627,6 +627,20 @@ func getBlkHeight(ctx context.Context, height int64, host host.Host, log log.Log
 			continue
 		}
 
+		// The caller verifies the commit info signatures against r.hash only,
+		// so the body must be the block with that hash. Otherwise a peer could
+		// pair a real hash and commit info with another body, and the node
+		// would execute it and halt on the app hash mismatch.
+		blk, err := ktypes.DecodeBlock(r.rawBlk)
+		if err != nil {
+			log.Warn("invalid block in response", "peer", peer, "error", err)
+			continue
+		}
+		if err := verifyBlock(height, r.hash, blk); err != nil {
+			log.Warn("peer sent an invalid block", "peer", peer, "height", height, "error", err)
+			continue
+		}
+
 		if r.theirBest >= 0 {
 			if r.theirBest > bestHeight {
 				bestHeight = r.theirBest

@@ -113,6 +113,16 @@ version 0.10.1). Upstream history before that point isn't listed here.
   regular peer maintenance reconnects when needed. (CO48-97, #65)
 
   P2P only: block execution and the app hash don't change.
+- Block sync by height checks the block a peer sends before using it: the
+  block must be at the requested height, hash to the block hash in the
+  response, and its transactions must match the header (count and merkle root).
+  If not, the node logs it and asks the next peer. Before, the node took the
+  first response it could decode, and the commit info signatures were checked
+  only against the hash the peer claimed. A peer could send a real hash and
+  commit info with another body, and a syncing or catching-up node executed it,
+  got an app hash mismatch and halted, or failed the sync on a bad merkle root.
+  Block announcements and statesync already checked this. Block execution and
+  the app hash don't change. (#67, CF2-kwil-db-4)
 
 ## 0.12.4 - 2026-11-27
 

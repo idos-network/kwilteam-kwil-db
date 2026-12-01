@@ -47,7 +47,7 @@ func TestVerifyAnchorBlock(t *testing.T) {
 				blk.Header.Height = height + 1
 				*hash = blk.Hash()
 			},
-			wantErr: "does not match snapshot height",
+			wantErr: "does not match requested height",
 		},
 		{
 			name: "hash does not match block",
