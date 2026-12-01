@@ -30,8 +30,9 @@ var errVoteLocked = errors.New("already voted for a different block at this heig
 //
 // The record is written and synced to disk before the Ack is sent, so a restart
 // does not forget it. It binds one height on one parent block, so a record from
-// another chain history (a reset node, a new network in the same root
-// directory) does not apply. It is released by:
+// another chain history does not apply. The parent of a network's first block
+// is the zero hash on every network, so `kwild setup reset --all` deletes the
+// record with the chain data. It is released by:
 //   - committing that height: the record no longer applies, and the next
 //     vote replaces it;
 //   - a leader replacement this node applies at that height (the operator ran
@@ -204,18 +205,19 @@ func (vl *voteLock) releaseProposer(height int64, proposer crypto.PublicKey) err
 	return vl.releaseLocked()
 }
 
+// releaseLocked forgets the record. It is forgotten in memory even if removing
+// the file fails: the file then only refuses more after a restart, where the
+// same release applies again or the next record overwrites it.
 func (vl *voteLock) releaseLocked() error {
-	if vl.path != "" {
-		if err := os.Remove(vl.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove vote lock: %w", err)
-		}
-		if err := syncDir(filepath.Dir(vl.path)); err != nil {
-			return err
-		}
-	}
 	vl.cur = nil
 	vl.refused = types.Hash{}
-	return nil
+	if vl.path == "" {
+		return nil
+	}
+	if err := os.Remove(vl.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove vote lock: %w", err)
+	}
+	return syncDir(filepath.Dir(vl.path))
 }
 
 func (vl *voteLock) storeLocked(rec *voteLockRecord) error {

@@ -127,17 +127,22 @@ version 0.10.1). Upstream history before that point isn't listed here.
   leader sent a different block for the same height with a later timestamp,
   the validator dropped the block it had voted for and voted again, so a
   leader that equivocates could collect Acks for two blocks and commit
-  different blocks at one height on different nodes. (#69, IDOS-125)
+  different blocks at one height on different nodes. (#72, IDOS-125)
   - Before it sends an Ack, the validator writes the height, parent and block
     hash to `<root>/vote-lock.json` and syncs it, so a restart doesn't forget
     the vote. It then refuses other blocks at that height, logs each one once
     (`Refusing block proposal: already voted for a different block at this
     height`) and doesn't download them. It still commits any block at that
-    height that comes with a valid commit certificate.
+    height that comes with a valid commit certificate. If the file can't be
+    written, it sends no Ack and rolls the block back, and executes it again
+    when the leader rebroadcasts it.
   - The vote stops binding once the height is committed, or when the node
     applies `kwild validators replace-leader` at that height and the vote was
     for the replaced leader's block. A Reset from the leader doesn't release
-    it.
+    it. A validator votes only for blocks signed by the leader it currently
+    follows, so a proposal from the replaced leader that is still queued gets
+    no vote, and the new leader's block replaces the replaced leader's block
+    whatever their timestamps.
   - The leader writes its proposal, with the block, to the same file before it
     broadcasts it. After a restart it proposes that block again, not a new
     one that the validators which voted would refuse. After a

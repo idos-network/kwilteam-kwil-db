@@ -105,7 +105,9 @@ func (ce *ConsensusEngine) AcceptProposal(height int64, blkID, prevBlockID types
 	// Check if the validator is busy processing a block.
 	if ce.stateInfo.status != Committed {
 		// check if we are processing a different block, if yes then reset the state.
-		if ce.stateInfo.blkProp.blkHash != blkID && ce.stateInfo.blkProp.blk.Header.Timestamp.UnixMilli() < timestamp {
+		// A proposal from a leader that was replaced since is always replaced.
+		active := ce.stateInfo.blkProp
+		if active.blkHash != blkID && (active.blk.Header.Timestamp.UnixMilli() < timestamp || !ce.signedByLeader(active.blk)) {
 			ce.log.Debug("Conflicting block proposals, abort block execution and requesting the latest block: ", "height", height)
 			// go ce.sendResetMsg(ce.stateInfo.height)
 			return true
@@ -198,6 +200,14 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 		return nil
 	}
 
+	// A proposal queued before a leader replacement applied is from the
+	// replaced leader. Vote only for the current leader's block.
+	if !ce.signedByLeader(blkPropMsg.blk) {
+		ce.log.Info("Ignoring block proposal not signed by the current leader",
+			"height", blkPropMsg.height, "blockID", blkPropMsg.blkHash)
+		return nil
+	}
+
 	// Skip before the replacement below can roll back an active proposal. No
 	// vote: a Nack here would let clock skew halt the leader. The proposal is
 	// not stored, so its rebroadcast is checked again.
@@ -220,7 +230,9 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 			return nil
 		}
 
-		if ce.state.blkProp.blk.Header.Timestamp.After(blkPropMsg.blk.Header.Timestamp) {
+		// A proposal from a leader that was replaced since is replaced
+		// whatever its timestamp.
+		if ce.state.blkProp.blk.Header.Timestamp.After(blkPropMsg.blk.Header.Timestamp) && ce.signedByLeader(ce.state.blkProp.blk) {
 			ce.log.Info("Received stale block proposal, Ignore", "height", blkPropMsg.height, "blockID", blkPropMsg.blkHash)
 			return nil
 		}
@@ -301,6 +313,12 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 	// Record the vote on disk before signing it, so that this node never votes
 	// for another block at this height, even after a restart.
 	if err := ce.voteLock.vote(blkPropMsg.height, ce.state.lc.blkHash, blkPropMsg.blkHash, ce.leader); err != nil {
+		// No Ack without the record. Roll the block back, so that the leader's
+		// rebroadcast executes it again and the vote is retried.
+		if rbErr := ce.rollbackState(ctx); rbErr != nil {
+			ce.log.Error("Error rolling back the block after failing to record the vote",
+				"height", blkPropMsg.height, "blockID", blkPropMsg.blkHash, "error", rbErr)
+		}
 		return fmt.Errorf("error recording the vote: %w", err)
 	}
 
@@ -327,6 +345,12 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 	go ce.ackBroadcaster(voteInfo.msg)
 
 	return nil
+}
+
+// signedByLeader reports whether blk is signed by the current leader.
+func (ce *ConsensusEngine) signedByLeader(blk *ktypes.Block) bool {
+	ok, err := blk.VerifySignature(ce.leader)
+	return err == nil && ok
 }
 
 // refuseConflictingProposal reports whether this node already voted for a block

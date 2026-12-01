@@ -708,18 +708,21 @@ func (ce *ConsensusEngine) applyLeaderUpdates() {
 		// The operator replaced the leader at this height, so a vote for the
 		// replaced leader's proposal here no longer binds this node. Without
 		// this, the new leader could not get a block through if the replaced
-		// one went offline after the validators voted for its proposal.
+		// one went offline after the validators voted for its proposal. If
+		// removing the file fails, the vote is still released here, and the
+		// replacement releases it again after a restart.
 		if err := ce.voteLock.releaseProposer(height, ce.leader); err != nil {
 			ce.log.Error("Error releasing the vote lock on the leader update", "height", height, "error", err)
 		}
 	}
 
-	ce.leader = ce.leaderUpdates.Candidate
+	// The validated snapshot: PromoteLeader may store a new update meanwhile.
+	ce.leader = candidate
 	ce.updateRole()
 
 	ce.state.leaderUpdate = &leaderUpdate{
-		Candidate: ce.leaderUpdates.Candidate,
-		Height:    ce.leaderUpdates.Height,
+		Candidate: candidate,
+		Height:    height,
 	}
 }
 
@@ -1359,7 +1362,9 @@ func (ce *ConsensusEngine) storeLeaderUpdates(update *leaderUpdate) error {
 		return fmt.Errorf("error marshalling the leader updates: %w", err)
 	}
 
-	if err := os.WriteFile(ce.leaderFile, data, 0644); err != nil {
+	// Synced: applying the update releases the vote lock for the replaced
+	// leader, and the update must not be lost in a crash after that.
+	if err := writeFileSynced(ce.leaderFile, data); err != nil {
 		return fmt.Errorf("error writing the leader file: %w", err)
 	}
 

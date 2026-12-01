@@ -69,6 +69,28 @@ func TestVoteLockFile(t *testing.T) {
 	require.Error(t, err, "a damaged record must stop the node, not be ignored")
 }
 
+// A release is not lost if removing the file fails: the vote no longer binds
+// this run, and the release applies again after a restart.
+func TestVoteLockReleaseWhenRemoveFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vote-lock.json")
+	parent, b1, b2 := types.Hash{1}, types.Hash{2}, types.Hash{3}
+	_, leader, err := crypto.GenerateSecp256k1Key(nil)
+	require.NoError(t, err)
+
+	vl, err := loadVoteLock(path)
+	require.NoError(t, err)
+	require.NoError(t, vl.vote(4, parent, b1, leader))
+
+	// A nonempty directory in place of the file cannot be removed.
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "x"), 0o755))
+	require.Error(t, vl.releaseProposer(4, leader))
+
+	_, locked := vl.conflict(4, parent, b2)
+	require.False(t, locked)
+	require.Nil(t, vl.cur)
+}
+
 func TestVoteLockFirstRefusal(t *testing.T) {
 	vl := &voteLock{}
 	require.True(t, vl.firstRefusal(types.Hash{1}))
@@ -136,13 +158,14 @@ func TestValidatorSwitchesProposalBeforeVoting(t *testing.T) {
 }
 
 // The operator replaced the leader at the height the validator voted on: the
-// vote for the old leader's block no longer binds it.
+// vote for the old leader's block no longer binds it, and the new leader's
+// block replaces it even if it is stamped earlier.
 func TestLeaderReplacementReleasesVoteLock(t *testing.T) {
 	ctx := context.Background()
 	f := newLockFixture(t)
 	ce, _, acks := f.engine(t, 1)
 
-	b1 := f.block(t, 0, f.prev, time.Now().Add(-2*time.Second))
+	b1 := f.block(t, 0, f.prev, time.Now().Add(-time.Second))
 	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(b1)))
 	requireAck(t, acks, b1)
 
@@ -151,10 +174,61 @@ func TestLeaderReplacementReleasesVoteLock(t *testing.T) {
 	ce.applyLeaderUpdates()
 	require.True(t, ce.leader.Equals(newLeader))
 
-	b2 := f.block(t, 2, f.prev, time.Now().Add(-time.Second))
+	b2 := f.block(t, 2, f.prev, time.Now().Add(-2*time.Second))
 	require.True(t, f.accept(ce, b2))
 	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(b2)))
 	requireAck(t, acks, b2)
+}
+
+// A proposal from the replaced leader that is processed after the replacement
+// applied, for example because it was queued before, gets no vote. Otherwise
+// the vote would bind this node with the new leader as its proposer, and the
+// new leader's block would be refused.
+func TestValidatorIgnoresReplacedLeaderProposal(t *testing.T) {
+	ctx := context.Background()
+	f := newLockFixture(t)
+	ce, _, acks := f.engine(t, 1)
+
+	newLeader := f.keys[2].Public()
+	ce.leaderUpdates = &leaderUpdate{Candidate: newLeader, Height: 4}
+	ce.applyLeaderUpdates()
+
+	b1 := f.block(t, 0, f.prev, time.Now().Add(-time.Second))
+	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(b1)))
+	requireNoAck(t, acks)
+	require.Nil(t, ce.state.blkProp)
+	require.Nil(t, ce.voteLock.cur)
+
+	b2 := f.block(t, 2, f.prev, time.Now().Add(-2*time.Second))
+	require.True(t, f.accept(ce, b2))
+	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(b2)))
+	requireAck(t, acks, b2)
+}
+
+// If the vote cannot be recorded, the validator sends no Ack and rolls the
+// block back, so the leader's rebroadcast executes it again and the vote is
+// retried.
+func TestValidatorRetriesVoteAfterRecordFails(t *testing.T) {
+	ctx := context.Background()
+	f := newLockFixture(t)
+	ce, bp, acks := f.engine(t, 1)
+
+	// A regular file where the directory should be makes the write fail.
+	notDir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notDir, nil, 0o644))
+	ce.voteLock.path = filepath.Join(notDir, "vote-lock.json")
+
+	b1 := f.block(t, 0, f.prev, time.Now().Add(-time.Second))
+	require.Error(t, ce.processBlockProposal(ctx, proposalOf(b1)))
+	requireNoAck(t, acks)
+	require.Equal(t, int32(1), bp.rollbacks.Load())
+	require.Nil(t, ce.state.blkProp)
+	require.Nil(t, ce.voteLock.cur)
+
+	ce.voteLock.path = f.lockPath
+	require.True(t, f.accept(ce, b1))
+	require.NoError(t, ce.processBlockProposal(ctx, proposalOf(b1)))
+	requireAck(t, acks, b1)
 }
 
 // A vote for the new leader's block stays when the leader replacement is
@@ -206,7 +280,8 @@ func TestLeaderProposesRecordedBlockAfterRestart(t *testing.T) {
 // A Reset by the leader's operator drops the recorded proposal, so the next
 // proposal is a new block without the removed transactions.
 func TestLeaderResetDropsRecordedProposal(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel) // unblocks the worker if the test fails before the reset
 	f := newLockFixture(t)
 	ce, bp, _ := f.engine(t, 0)
 	props := captureProposals(ce)
@@ -223,7 +298,12 @@ func TestLeaderResetDropsRecordedProposal(t *testing.T) {
 	first := recvProposal(t, props)
 
 	require.NoError(t, ce.CancelBlockExecution(4, nil))
-	require.NoError(t, <-errc)
+	select {
+	case err := <-errc:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("proposeBlock did not return after the reset")
+	}
 	require.Len(t, ce.newBlockProposal, 1)
 	<-ce.newBlockProposal
 
