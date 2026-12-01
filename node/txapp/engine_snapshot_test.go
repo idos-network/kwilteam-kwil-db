@@ -172,6 +172,36 @@ func TestExecuteRestoresEngineWhenSavepointCommitFails(t *testing.T) {
 	require.Equal(t, 1, eng.restores)
 }
 
+// failingOuterTx is the transaction of the spend, whose Commit fails after
+// its savepoint (tx2) committed.
+type failingOuterTx struct{ mockTx }
+
+func (*failingOuterTx) Commit(context.Context) error { return errors.New("outer commit failed") }
+
+func (*failingOuterTx) BeginTx(context.Context) (sql.Tx, error) {
+	return &mockTx{&mockDb{}}, nil
+}
+
+type failingOuterDb struct{ mockDb }
+
+func (*failingOuterDb) BeginTx(context.Context) (sql.Tx, error) {
+	return &failingOuterTx{mockTx{&mockDb{}}}, nil
+}
+
+// When the outer transaction fails to commit, tx2 is lost with it, so the
+// engine must be restored even though tx2 committed. The route only logs that
+// error, so the result is still CodeOk.
+func TestExecuteRestoresEngineWhenOuterCommitFails(t *testing.T) {
+	eng := &counterEngine{}
+	app := snapshotTestApp(eng)
+	route := &baseRoute{Route: &executeActionRoute{}}
+
+	res := route.Execute(snapshotTestTxCtx(), app, &failingOuterDb{}, executeTx(t, 1, 2))
+	require.NoError(t, res.Error)
+	require.Equal(t, int64(0), eng.state)
+	require.Equal(t, 1, eng.restores)
+}
+
 // callThenPanicRoute changes the engine and then panics inside the savepoint.
 type callThenPanicRoute struct{}
 

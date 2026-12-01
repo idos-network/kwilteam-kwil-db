@@ -133,9 +133,11 @@ func (t *ThreadSafeInterpreter) IsOwner(user string) bool {
 // drops them. restore must be called at most once, and not while the caller
 // is inside an engine call.
 func (t *ThreadSafeInterpreter) Snapshot() (restore func()) {
-	t.mu.Lock()
-	copied := t.i.copy()
-	t.mu.Unlock()
+	copied := func() *baseInterpreter {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		return t.i.copy()
+	}()
 
 	var once sync.Once
 	return func() {

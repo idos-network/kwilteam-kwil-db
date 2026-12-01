@@ -157,8 +157,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
   The interpreter gets `Snapshot()`, which copies its in-memory state and
   returns a function that restores it. TxApp takes a snapshot before the
   savepoint of each transaction and of each resolution and restores it when
-  that savepoint doesn't commit (error, failed commit, panic). `TxApp.Begin`,
-  now called by `ExecuteBlock`, takes one for the block, which
+  that savepoint doesn't commit (error, failed commit, panic) or, for a
+  transaction, when the enclosing transaction of the spend fails to commit.
+  `TxApp.Begin`, now called by `ExecuteBlock`, takes one for the block, which
   `TxApp.Rollback` restores and `TxApp.Commit` drops. A failed `ExecuteBlock`
   now rolls back the TxApp state and the chain context the same way as
   `BlockProcessor.Rollback`. Each transaction makes one more copy of the
@@ -166,11 +167,16 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
   This changes block execution (minor version bump), only after such a failed
   transaction, resolution or block: the in-memory state now matches the
-  database, where before it could be ahead of it. Blocks that don't read
-  drifted state give the same results on both versions, and restarting a node
-  (the upgrade does) clears drift it already has, so validators can upgrade one
-  at a time. Until all of them run this version, don't withdraw the bridge
-  balance (`request_balance_withdrawal`).
+  database, where before it could be ahead of it. Roll it out to all
+  validators together (stop them all, upgrade, start). While versions are
+  mixed, any user can make the older validators drift again with a failing
+  EXECUTE like the one above, and a later transaction that reads the bridge's
+  in-memory balance (`issue`, `unlock`, `request_balance_withdrawal`) can then
+  succeed on older validators and fail on upgraded ones, which gives a
+  different app hash. A node replaying blocks from before the upgrade can get
+  a different app hash if such a failure was followed by a transaction that
+  read the drifted state; start new nodes from a snapshot taken after the
+  upgrade.
 
 ### Security
 

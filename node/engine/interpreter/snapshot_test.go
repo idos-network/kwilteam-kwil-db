@@ -5,6 +5,7 @@ package interpreter
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,30 +41,9 @@ func Test_SnapshotRestoresAcrossCalls(t *testing.T) {
 	require.NoError(t, err)
 	defer db.Close()
 
-	// Like the ERC-20 bridge's ownedBalance: an extension cache that lock()
-	// raises.
-	cache := &transactionalCache{}
-	err = precompiles.RegisterPrecompile("snapshot_counter", precompiles.Precompile{
-		Cache: cache,
-		Methods: []precompiles.Method{
-			{
-				Name:            "lock",
-				AccessModifiers: []precompiles.Modifier{precompiles.PUBLIC},
-				Parameters: []precompiles.PrecompileValue{
-					{Name: "amount", Type: types.IntType},
-				},
-				Handler: func(ctx *common.EngineContext, app *common.App, inputs []any, resultFn func([]any) error) error {
-					amount := inputs[0].(int64)
-					if amount < 0 {
-						return errors.New("negative amount")
-					}
-					cache.counter += amount
-					return nil
-				},
-			},
-		},
-	})
-	require.NoError(t, err)
+	require.NoError(t, registerSnapshotCounter())
+	snapshotCounterCache.counter = 0
+	cache := snapshotCounterCache
 
 	tx, err := db.BeginTx(ctx)
 	require.NoError(t, err)
@@ -117,4 +97,39 @@ func Test_SnapshotRestoresAcrossCalls(t *testing.T) {
 	require.NoError(t, call(tx, 2))
 	restore()
 	require.Equal(t, int64(2), cache.counter, "a second restore must be a no-op")
+}
+
+// Like the ERC-20 bridge's ownedBalance: an extension cache that lock()
+// raises. Precompiles are registered process-wide, so register it once
+// (go test -count=N runs the test again in the same process).
+var (
+	snapshotCounterCache = &transactionalCache{}
+	snapshotCounterOnce  sync.Once
+	snapshotCounterErr   error
+)
+
+func registerSnapshotCounter() error {
+	snapshotCounterOnce.Do(func() {
+		snapshotCounterErr = precompiles.RegisterPrecompile("snapshot_counter", precompiles.Precompile{
+			Cache: snapshotCounterCache,
+			Methods: []precompiles.Method{
+				{
+					Name:            "lock",
+					AccessModifiers: []precompiles.Modifier{precompiles.PUBLIC},
+					Parameters: []precompiles.PrecompileValue{
+						{Name: "amount", Type: types.IntType},
+					},
+					Handler: func(ctx *common.EngineContext, app *common.App, inputs []any, resultFn func([]any) error) error {
+						amount := inputs[0].(int64)
+						if amount < 0 {
+							return errors.New("negative amount")
+						}
+						snapshotCounterCache.counter += amount
+						return nil
+					},
+				},
+			},
+		})
+	})
+	return snapshotCounterErr
 }
