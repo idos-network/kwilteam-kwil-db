@@ -122,6 +122,35 @@ func (t *ThreadSafeInterpreter) IsOwner(user string) bool {
 	return t.i.accessController.IsOwner(user)
 }
 
+// Snapshot copies the in-memory state of the interpreter: namespaces, tables,
+// actions, roles and extension caches (for example the ERC-20 bridge
+// balances). restore puts that state back.
+//
+// Each call rolls back its own in-memory changes when it fails, but a caller
+// that makes several calls in one database transaction or savepoint must take
+// a snapshot first and restore it if that transaction rolls back. Otherwise
+// the changes of the calls that succeeded stay in memory while the database
+// drops them. restore must be called at most once, and not while the caller
+// is inside an engine call.
+func (t *ThreadSafeInterpreter) Snapshot() (restore func()) {
+	t.mu.Lock()
+	copied := t.i.copy()
+	t.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+
+			t.i.apply(copied)
+			// Calls that succeeded after the snapshot registered their
+			// namespaces; register the restored set instead.
+			t.i.syncNamespaceManager()
+		})
+	}
+}
+
 // recursiveInterpreter is an interpreter that can call itself.
 // It is used for extensions that need to call back into the interpreter.
 type recursiveInterpreter struct {

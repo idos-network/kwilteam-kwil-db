@@ -72,6 +72,40 @@ version 0.10.1). Upstream history before that point isn't listed here.
   mempool, so a restart before the tx landed dropped the vote for good. The node
   now clears the flag for all stored events at startup. The local event store
   changes; block execution and the app hash don't.
+- The engine's in-memory state is restored when the database transaction it
+  belongs to rolls back (IDOSAPPS-533, IDOS-71, IDOS-84). The engine rolled back
+  only the in-memory changes of a call that failed: deployed schema, roles and
+  extension caches such as the ERC-20 bridge balances. Where several calls share
+  one savepoint, the changes of the calls that succeeded stayed in memory while
+  the database dropped them, until the node restarted:
+  - An EXECUTE with several argument sets where a later set fails. For example,
+    `lock` on a bridge instance with `[[1], [-1]]` left the bridge's in-memory
+    balance one unit above `reward_instances.balance` on every node, and a
+    withdrawal of the whole bridge balance (`request_balance_withdrawal`)
+    then failed (IDOSAPPS-533).
+  - A resolution that fails after changing an extension cache (IDOS-71).
+  - A block that fails to execute or is rolled back (discarded proposal).
+    `TxApp.Rollback` didn't restore the engine, and a failed `ExecuteBlock`
+    didn't roll back the TxApp state (accounts, validators) or the pending
+    parameter updates at all (IDOS-84).
+
+  The interpreter gets `Snapshot()`, which copies its in-memory state and
+  returns a function that restores it. TxApp takes a snapshot before the
+  savepoint of each transaction and of each resolution and restores it when
+  that savepoint doesn't commit (error, failed commit, panic). `TxApp.Begin`,
+  now called by `ExecuteBlock`, takes one for the block, which
+  `TxApp.Rollback` restores and `TxApp.Commit` drops. A failed `ExecuteBlock`
+  now rolls back the TxApp state and the chain context the same way as
+  `BlockProcessor.Rollback`. Each transaction makes one more copy of the
+  engine state; each call already made one.
+
+  This changes block execution (minor version bump), only after such a failed
+  transaction, resolution or block: the in-memory state now matches the
+  database, where before it could be ahead of it. Blocks that don't read
+  drifted state give the same results on both versions, and restarting a node
+  (the upgrade does) clears drift it already has, so validators can upgrade one
+  at a time. Until all of them run this version, don't withdraw the bridge
+  balance (`request_balance_withdrawal`).
 
 ## 0.12.4 - 2026-11-27
 

@@ -53,6 +53,31 @@ type TxApp struct {
 	// approvedJoins track the join requests approved by this node,
 	// reset after every commit
 	approvedJoins []*types.AccountID
+
+	// snapshots is nil if the engine can't snapshot its in-memory state.
+	snapshots snapshotEngine
+	// restoreBlock puts the engine back to its state before the block that
+	// is executing. Set by Begin, used by Rollback, dropped by Commit.
+	restoreBlock func()
+}
+
+// snapshotEngine is an engine that can copy its in-memory state (deployed
+// namespaces, extension caches) and put it back. Engine calls only roll back
+// their own in-memory changes, so TxApp takes a snapshot next to every
+// database transaction or savepoint in which it makes several of them, and
+// restores it when that transaction rolls back.
+type snapshotEngine interface {
+	Snapshot() (restore func())
+}
+
+// engineSnapshot takes a snapshot of the engine's in-memory state. The
+// returned function restores it; it is a no-op if the engine doesn't support
+// snapshots.
+func (r *TxApp) engineSnapshot() (restore func()) {
+	if r.snapshots == nil {
+		return func() {}
+	}
+	return r.snapshots.Snapshot()
 }
 
 // NewTxApp creates a new router.
@@ -64,6 +89,10 @@ func NewTxApp(ctx context.Context, db sql.Executor, engine common.Engine, signer
 	admission, ok := engine.(admissionEngine)
 	if !ok {
 		service.Logger.Warn("engine does not support mempool admission checks; all payloads will be admitted")
+	}
+	snapshots, ok := engine.(snapshotEngine)
+	if !ok {
+		service.Logger.Warn("engine does not support snapshots; its in-memory state is not restored when a transaction or block rolls back")
 	}
 
 	t := &TxApp{
@@ -80,9 +109,10 @@ func NewTxApp(ctx context.Context, db sql.Executor, engine common.Engine, signer
 			nodeIdent:    signer,
 			log:          service.Logger.New("mempool"),
 		},
-		signer:   signer,
-		resTypes: resTypes,
-		service:  service,
+		signer:    signer,
+		resTypes:  resTypes,
+		service:   service,
+		snapshots: snapshots,
 	}
 	// t.forks.FromMap(service.GenesisConfig.ForkHeights)
 	return t, nil
@@ -161,13 +191,22 @@ func (r *TxApp) GenesisInit(ctx context.Context, db sql.DB, genCfg *config.Genes
 	return nil
 }
 
-// Begin signals that a new block has begun. This creates an outer database
-// transaction that may be committed, or rolled back on error or crash.
-// It is given the starting networkParams, and is expected to use them to
-// use them to store any changes to the network parameters in the database during Finalize.
+// Begin signals that a new block has begun, after the block processor opened
+// the consensus transaction. It takes a snapshot of the engine's in-memory
+// state, which Rollback restores and Commit drops, so a block that is rolled
+// back (failed execution, discarded proposal) doesn't leave its changes in
+// memory.
 func (r *TxApp) Begin(ctx context.Context, height int64) error {
 	// Before executing transaction in this block, add/remove/update functionality.
 	// TODO: active forks, not for the beta
+
+	// Keep a snapshot that is still pending: it is the state before the
+	// first block that wasn't committed or rolled back.
+	if r.restoreBlock != nil {
+		r.service.Logger.Warn("block began before the previous one was committed or rolled back; keeping its engine snapshot", "height", height)
+		return nil
+	}
+	r.restoreBlock = r.engineSnapshot()
 	return nil
 }
 
@@ -266,12 +305,21 @@ func (r *TxApp) Commit() error {
 
 	r.mempool.reset()
 	r.approvedJoins = nil
+	r.restoreBlock = nil // the engine keeps the block's changes
 	return nil
 }
 
+// Rollback discards the state changes of the block that began last: the
+// account and validator updates, and the engine's in-memory changes. It is a
+// no-op for state that has no pending changes, so calling it twice is safe.
 func (r *TxApp) Rollback() {
 	r.Accounts.Rollback()
 	r.Validators.Rollback()
+
+	if r.restoreBlock != nil {
+		r.restoreBlock()
+		r.restoreBlock = nil
+	}
 
 	r.mempool.reset() // will issue recheck before next block
 	r.approvedJoins = nil
@@ -340,6 +388,9 @@ func (r *TxApp) processVotes(ctx context.Context, db sql.DB, block *common.Block
 		if err != nil {
 			return nil, fmt.Errorf("error starting resolution transaction: %w", err)
 		}
+		// A resolution can change extension caches directly or through
+		// several engine calls; put them back if its savepoint rolls back.
+		restoreEngine := r.engineSnapshot()
 
 		err = resolveFunc.ResolveFunc(ctx, &common.App{
 			Service:    r.service.NamedLogger("RESOLVE[" + resolveFunc.Resolution.Type + "]"),
@@ -351,6 +402,7 @@ func (r *TxApp) processVotes(ctx context.Context, db sql.DB, block *common.Block
 		if err != nil {
 			r.service.Logger.Warn("error resolving resolution", "type", resolveFunc.Resolution.Type, "id", resolveFunc.Resolution.ID.String(), "error", err)
 
+			restoreEngine()
 			if err2 := tx.Rollback(ctx); err2 != nil {
 				r.service.Logger.Warn("error rolling back nested resolution transaction", "error", err2)
 				return nil, fmt.Errorf("error rolling back transaction: %w", err2)
@@ -363,6 +415,7 @@ func (r *TxApp) processVotes(ctx context.Context, db sql.DB, block *common.Block
 
 		err = tx.Commit(ctx)
 		if err != nil {
+			restoreEngine()
 			return nil, fmt.Errorf("error committing resolution transaction: %w", err)
 		}
 	}

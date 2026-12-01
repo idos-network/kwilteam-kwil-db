@@ -208,6 +208,20 @@ func (bp *BlockProcessor) Rollback(ctx context.Context, height int64, appHash kt
 	bp.height.Store(height)
 	bp.appHash = appHash
 
+	return bp.rollbackBlockState(ctx)
+}
+
+// rollbackBlockState discards the in-memory changes of the block being
+// executed, once its consensus transaction has been rolled back: the TxApp
+// state (accounts, validators, mempool, engine) and the chain context
+// (network parameters and pending updates). The caller holds bp.mtx.
+func (bp *BlockProcessor) rollbackBlockState(ctx context.Context) error {
+	// Rollback internal state updates to the validators, accounts, engine and
+	// mempool, and the pending parameter updates. First, so that they don't
+	// depend on reading the parameters.
+	bp.txapp.Rollback()
+	bp.chainCtx.NetworkUpdates = ktypes.ParamUpdates{}
+
 	readTx, err := bp.db.BeginReadTx(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin read transaction: %w", err)
@@ -219,10 +233,6 @@ func (bp *BlockProcessor) Rollback(ctx context.Context, height int64, appHash kt
 		return fmt.Errorf("failed to load the network parameters: %w", err)
 	}
 	bp.chainCtx.NetworkParameters = networkParams
-	bp.chainCtx.NetworkUpdates = ktypes.ParamUpdates{}
-
-	// Rollback internal state updates to the validators, accounts and mempool.
-	bp.txapp.Rollback()
 
 	return nil
 }
@@ -403,12 +413,6 @@ func (bp *BlockProcessor) ExecuteBlock(ctx context.Context, req *ktypes.BlockExe
 	// Update node syncing status for extensions
 	bp.nodeStatus.setSyncing(syncing)
 
-	// TODO: TxApp.Begin is a no-op for now, un-comment when needed
-	// Begin the block execution session
-	// if err = bp.txapp.Begin(ctx, req.Height); err != nil {
-	// 	return nil, fmt.Errorf("failed to begin the block execution: %w", err)
-	// }
-
 	tx, err := bp.db.BeginPreparedTx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin the consensus transaction: %w", err)
@@ -422,8 +426,19 @@ func (bp *BlockProcessor) ExecuteBlock(ctx context.Context, req *ktypes.BlockExe
 				bp.log.Warn("Failed to rollback the consensus transaction", "err", err)
 			}
 			bp.consensusTx = nil
+			// The SQL changes are gone; drop the in-memory ones too, so a
+			// later block doesn't see writes that aren't in the database.
+			if err := bp.rollbackBlockState(context.Background()); err != nil {
+				bp.log.Warn("Failed to roll back the block state", "err", err)
+			}
 		}
 	}()
+
+	// Begin the block execution session: snapshots the engine's in-memory
+	// state, which TxApp.Rollback restores.
+	if err = bp.txapp.Begin(ctx, req.Height); err != nil {
+		return nil, fmt.Errorf("failed to begin the block execution: %w", err)
+	}
 
 	// Update the leader in the network parameters if the proposer is different from the current leader
 	if req.Block.Header.NewLeader != nil {

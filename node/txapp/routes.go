@@ -191,6 +191,19 @@ func (d *baseRoute) Execute(ctx *common.TxContext, router *TxApp, db sql.DB, tx 
 	}
 	defer tx2.Rollback(ctx.Ctx) // no-op if Commit succeeded
 
+	// The engine rolls back the in-memory changes of a failing call only, so
+	// with several calls in tx2 (an EXECUTE with several argument sets), the
+	// changes of the calls that succeeded would stay in memory after tx2
+	// rolls back: deployed schema, ERC-20 bridge balances (IDOSAPPS-533).
+	// Restore the engine unless tx2 commits, including on a panic.
+	restoreEngine := router.engineSnapshot()
+	tx2Committed := false
+	defer func() {
+		if !tx2Committed {
+			restoreEngine()
+		}
+	}()
+
 	app := &common.App{
 		Service:    svc,
 		DB:         tx2,
@@ -215,6 +228,7 @@ func (d *baseRoute) Execute(ctx *common.TxContext, router *TxApp, db sql.DB, tx 
 	if err != nil {
 		return response(types.CodeUnknownError, log, err)
 	}
+	tx2Committed = true
 
 	return response(types.CodeOk, log, nil)
 }
