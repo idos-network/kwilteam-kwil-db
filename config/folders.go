@@ -25,6 +25,7 @@ const (
 
 	leaderUpdatesFileName = "leader-updates.json"
 	commitIntentFileName  = "commit-intent.json"
+	voteLockFileName      = "vote-lock.json"
 )
 
 // BlockstoreDir returns the blockstore directory in the root directory.
@@ -71,4 +72,10 @@ func LeaderUpdatesFilePath(rootDir string) string {
 
 func CommitIntentFilePath(rootDir string) string {
 	return filepath.Join(rootDir, commitIntentFileName)
+}
+
+// VoteLockFilePath returns the file with the block the node last voted for or
+// proposed, so that it never votes for two blocks at one height.
+func VoteLockFilePath(rootDir string) string {
+	return filepath.Join(rootDir, voteLockFileName)
 }

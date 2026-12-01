@@ -36,10 +36,6 @@ func newCommitIntentLog(path string) *commitIntentLog {
 }
 
 func (cil *commitIntentLog) Record(height int64, hash ktypes.Hash) error {
-	if err := os.MkdirAll(cil.dir, 0o755); err != nil {
-		return fmt.Errorf("create commit intent directory: %w", err)
-	}
-
 	payload := commitIntent{
 		Height:    height,
 		BlockHash: hash.String(),
@@ -50,31 +46,10 @@ func (cil *commitIntentLog) Record(height int64, hash ktypes.Hash) error {
 		return fmt.Errorf("marshal commit intent: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(cil.dir, ".commit-intent-*")
-	if err != nil {
-		return fmt.Errorf("create temp commit intent file: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+	if err := writeFileSynced(cil.path, data); err != nil {
 		return fmt.Errorf("write commit intent: %w", err)
 	}
-
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("sync commit intent: %w", err)
-	}
-
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close commit intent temp file: %w", err)
-	}
-
-	if err := os.Rename(tmp.Name(), cil.path); err != nil {
-		return fmt.Errorf("rename commit intent: %w", err)
-	}
-
-	return syncDir(cil.dir)
+	return nil
 }
 
 func (cil *commitIntentLog) Load() (*commitIntent, error) {
@@ -103,6 +78,42 @@ func (cil *commitIntentLog) Clear() error {
 	}
 
 	return syncDir(cil.dir)
+}
+
+// writeFileSynced replaces the file at path with data: it writes and syncs a
+// temporary file in the same directory, renames it over path and syncs the
+// directory. After a crash, the file holds either the old or the new data.
+func writeFileSynced(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create directory: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write temp file: %w", err)
+	}
+
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("sync temp file: %w", err)
+	}
+
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file: %w", err)
+	}
+
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("rename temp file: %w", err)
+	}
+
+	return syncDir(dir)
 }
 
 func syncDir(dir string) error {

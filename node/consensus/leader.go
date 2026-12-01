@@ -33,7 +33,7 @@ import (
 // When a leader receives a ResetState request, it will broadcast the ResetState message to the network to
 // halt the current block execution if the current block height equals reset-block-height + 1. The leader will stop processing
 // the current block, revert any state changes made, and remove the problematic transactions from the mempool before
-// reproposing the block.
+// reproposing the block. Validators that already voted for the cancelled block refuse the new one (see voteLock).
 
 // Leader Election through the `replace-leader` command:
 // If the leader goes offline, the network can elect the new leader using the `kwild validators replace-leader` command.
@@ -115,16 +115,27 @@ func (ce *ConsensusEngine) proposeBlock(ctx context.Context) error {
 	ce.state.mtx.Lock()
 	defer ce.state.mtx.Unlock()
 
-	blkProp, err := ce.createBlockProposal(ctx)
-	if err != nil {
-		return fmt.Errorf("error creating block proposal: %w", err)
-	}
+	blkProp := ce.recordedProposal()
+	if blkProp == nil {
+		var err error
+		blkProp, err = ce.createBlockProposal(ctx)
+		if err != nil {
+			return fmt.Errorf("error creating block proposal: %w", err)
+		}
 
-	ce.log.Debug("Created block proposal", "height", blkProp.height, "hash", blkProp.blkHash)
+		ce.log.Debug("Created block proposal", "height", blkProp.height, "hash", blkProp.blkHash)
+	}
 
 	// Validate the block proposal before announcing it to the network
 	if err := ce.validateBlock(blkProp.blk); err != nil {
 		return fmt.Errorf("block proposal failed internal validation: %w", err)
+	}
+
+	// Record the proposal on disk before broadcasting it. After a restart the
+	// node proposes this block again, not a new one that the validators which
+	// voted for this one would refuse (IDOS-125).
+	if err := ce.voteLock.propose(blkProp.blk, ce.pubKey); err != nil {
+		return fmt.Errorf("error recording the block proposal: %w", err)
 	}
 	ce.state.blkProp = blkProp
 
@@ -172,6 +183,13 @@ func (ce *ConsensusEngine) proposeBlock(ctx context.Context) error {
 				return fmt.Errorf("error resetting the state: %w", err)
 			}
 
+			// Forget the proposal, or it would be proposed again with the
+			// transactions just removed. Validators that already voted for it
+			// refuse the new block at this height.
+			if err := ce.voteLock.release(blkProp.height); err != nil {
+				return fmt.Errorf("error releasing the recorded block proposal: %w", err)
+			}
+
 			// Recheck the transactions in the mempool
 			ce.mempoolMtx.PriorityLock()
 			lh, t := ce.lastBlockInternal()
@@ -211,6 +229,33 @@ func (ce *ConsensusEngine) proposeBlock(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// recordedProposal returns the block this node proposed at the next height
+// before a restart, if it is still valid, so that it is proposed again.
+func (ce *ConsensusEngine) recordedProposal() *blockProposal {
+	height := ce.state.lc.height + 1
+	blk, err := ce.voteLock.proposal(height, ce.state.lc.blkHash)
+	if err == nil && blk != nil {
+		var signed bool
+		if signed, err = blk.VerifySignature(ce.pubKey); err == nil && !signed {
+			err = errors.New("not signed by this node")
+		}
+		if err == nil {
+			err = ce.validateBlock(blk)
+		}
+	}
+	if err != nil {
+		ce.log.Error("Discarding the recorded block proposal", "height", height, "error", err)
+		return nil
+	}
+	if blk == nil {
+		return nil
+	}
+
+	hash := blk.Hash()
+	ce.log.Info("Proposing the recorded block proposal again", "height", height, "hash", hash)
+	return &blockProposal{height: height, blkHash: hash, blk: blk}
 }
 
 // Create Proposal creates a new block proposal for the leader
