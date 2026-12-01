@@ -90,6 +90,7 @@ type PeerMan struct {
 	// the connection gater enforces an effective ephemeral whitelist.
 	cg                  *WhitelistGater
 	wlMtx               sync.RWMutex
+	discoverMtx         sync.Mutex       // serializes addPeerAddrs
 	persistentWhitelist map[peer.ID]bool // whitelist to persist
 
 	// blacklist management
@@ -443,17 +444,18 @@ func (pm *PeerMan) startPex(ctx context.Context) {
 		} else {
 			go func() {
 				var count int
-				for peer := range peerChan {
+				for p := range peerChan {
 					// Discovery also returns this node. Its address would expire and be found
 					// again every round, each time with a failed "dial to self".
-					if peer.ID == pm.h.ID() {
+					if p.ID == pm.h.ID() {
 						continue
 					}
-					if pm.addPeerAddrs(peer) {
-						pm.log.Debugf("Found new peer %v, connecting", peerIDStringer(peer.ID))
-						// TODO: connection manager, with limits
-						if err = pm.c.Connect(ctx, peer); err != nil {
-							pm.log.Warnf("Failed to connect to %s: %v", peerIDStringer(peer.ID), CompressDialError(err))
+					if pm.addPeerAddrs(p) {
+						pm.log.Debugf("Found new peer %v, connecting", peerIDStringer(p.ID))
+						// Dial by ID, at the addresses addPeerAddrs kept. Connect
+						// would add every address in p to the peerstore.
+						if err := pm.c.Connect(ctx, peer.AddrInfo{ID: p.ID}); err != nil {
+							pm.log.Warnf("Failed to connect to %s: %v", peerIDStringer(p.ID), CompressDialError(err))
 						}
 					}
 					count++
@@ -881,6 +883,7 @@ func (pm *PeerMan) loadAddrBook() (int, error) {
 				pm.wlMtx.Lock()
 				pm.persistentWhitelist[peerID] = true
 				pm.wlMtx.Unlock()
+				pm.h.ConnManager().Protect(peerID, persistentPeerTag)
 			}
 		}
 
@@ -958,6 +961,10 @@ func (pm *PeerMan) Connect(ctx context.Context, info AddrInfo) error {
 	return CompressDialError(pm.c.Connect(ctx, peer.AddrInfo(info)))
 }
 
+// persistentPeerTag protects connections to persistent whitelisted peers from
+// being trimmed by the connection manager.
+const persistentPeerTag = "kwil-persistent"
+
 func (pm *PeerMan) Allow(p peer.ID) {
 	pm.cg.Allow(p)
 }
@@ -966,6 +973,7 @@ func (pm *PeerMan) AllowPersistent(p peer.ID) {
 	pm.wlMtx.Lock()
 	pm.persistentWhitelist[p] = true
 	pm.wlMtx.Unlock()
+	pm.h.ConnManager().Protect(p, persistentPeerTag)
 	if err := pm.savePeers(); err != nil {
 		pm.log.Errorf("failed to save address book: %v", err)
 	}
@@ -976,6 +984,7 @@ func (pm *PeerMan) Disallow(p peer.ID) {
 	pm.wlMtx.Lock()
 	delete(pm.persistentWhitelist, p)
 	pm.wlMtx.Unlock()
+	pm.h.ConnManager().Unprotect(p, persistentPeerTag)
 	if pm.cg.Disallow(p) {
 		// Disconnect the peer if it is connected
 		pm.log.Infof("Removing disallowed peer %s (%v)", peerIDStringer(p), p)
@@ -1001,16 +1010,53 @@ func (pm *PeerMan) AllowedPersistent() []peer.ID {
 	return peerList
 }
 
-// addPeerAddrs adds a discovered peer to the local peer store.
+// isExplicitPeer reports whether p was added explicitly (persistent peer, or
+// whitelisted: configured, validator, bootnode) rather than found through PEX.
+func (pm *PeerMan) isExplicitPeer(p peer.ID) bool {
+	pm.wlMtx.RLock()
+	persistent := pm.persistentWhitelist[p]
+	pm.wlMtx.RUnlock()
+	return persistent || pm.cg.IsWhitelisted(p)
+}
+
+// addPeerAddrs adds a discovered peer to the local peer store. The peer comes
+// from PEX, so it's untrusted: it's skipped if the gater doesn't allow it
+// (whitelist in private mode, blacklist), at most maxAddrsPerPeer addresses
+// are kept for it, and a new peer that wasn't added explicitly is skipped once
+// the peerstore holds maxDiscoveredPeers peers with addresses.
 func (pm *PeerMan) addPeerAddrs(p peer.AddrInfo) (added bool) {
-	// We may have discovered the address of a whitelisted peer ID.
-	// 	if !pm.cg.IsAllowed(p.ID) {
-	// 		return
-	//  }
+	if !pm.cg.IsAllowed(p.ID) {
+		return false
+	}
+	explicit := pm.isExplicitPeer(p.ID)
+
+	// Discovery runs in several goroutines (startPex, crawlPeer). Check the
+	// limits and add the addresses in one step so they can't overshoot.
+	pm.discoverMtx.Lock()
+	defer pm.discoverMtx.Unlock()
+
+	known := pm.ps.Addrs(p.ID)
+	if len(known) == 0 && !explicit && len(pm.ps.PeersWithAddrs()) >= maxDiscoveredPeers {
+		pm.log.Debugf("Peerstore full (%d peers), skipping discovered peer %v", maxDiscoveredPeers, peerIDStringer(p.ID))
+		return false
+	}
+
+	var addrs []multiaddr.Multiaddr
+	for _, addr := range p.Addrs {
+		if len(known)+len(addrs) >= maxAddrsPerPeer {
+			break
+		}
+		if !multiaddr.Contains(known, addr) && !multiaddr.Contains(addrs, addr) {
+			addrs = append(addrs, addr)
+		}
+	}
+	if len(addrs) == 0 {
+		return false
+	}
 
 	return pm.addPeer(
 		PeerInfo{
-			AddrInfo: AddrInfo(p),
+			AddrInfo: AddrInfo{ID: p.ID, Addrs: addrs},
 			// No known protocols, yet
 		},
 		peerstore.TempAddrTTL,
@@ -1030,6 +1076,12 @@ func (p peerIDStringer) String() string {
 
 func (pm *PeerMan) numConnectedPeers() int {
 	return len(pm.h.Network().Peers())
+}
+
+// aboveTarget reports whether the node has at least targetConnections
+// connections. It is false when no target is set.
+func (pm *PeerMan) aboveTarget() bool {
+	return pm.targetConnections > 0 && pm.numConnectedPeers() >= pm.targetConnections
 }
 
 // Connected is triggered when a peer is connected (inbound or outbound).
@@ -1152,6 +1204,8 @@ func (pm *PeerMan) Disconnected(net network.Network, conn network.Conn) {
 
 	pm.log.Infof("Disconnected from peer %v", peerIDStringer(peerID))
 
+	skipReconnect := pm.aboveTarget() && !pm.isExplicitPeer(peerID)
+
 	// Store disconnection timestamp
 	pm.mtx.Lock()
 	defer pm.mtx.Unlock()
@@ -1160,6 +1214,15 @@ func (pm *PeerMan) Disconnected(net network.Network, conn network.Conn) {
 
 	if pm.noReconnect[peerID] {
 		// pm.log.Info("KICKED PEER")
+		return
+	}
+
+	if skipReconnect {
+		// The connection manager trims connections above its high watermark.
+		// Reconnecting to a trimmed peer right away would only undo that.
+		// maintainMinPeers reconnects once the node is below its target.
+		pm.log.Debugf("At %d connections (target %d), not reconnecting to %v",
+			pm.numConnectedPeers(), pm.targetConnections, peerIDStringer(peerID))
 		return
 	}
 

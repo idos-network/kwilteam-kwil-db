@@ -102,6 +102,8 @@ func NewP2PService(ctx context.Context, cfg *P2PServiceConfig, host host.Host) (
 			connGater:       &cg, // Pass pointer to check for nil
 			logger:          logger,
 			externalAddress: cfg.KwilCfg.P2P.ExternalAddress,
+
+			targetConnections: cfg.KwilCfg.P2P.TargetConnections,
 		}
 
 		host, err = newHost(hostCfg)

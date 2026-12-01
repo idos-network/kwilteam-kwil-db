@@ -90,6 +90,30 @@ version 0.10.1). Upstream history before that point isn't listed here.
   single-column tables were also dropped from the snapshot; they're kept now.
   Block execution and the app hash don't change.
 
+### Security
+
+- Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
+  one response of under 1 MB added thousands of attacker-chosen peers.
+  (CO48-97, #65)
+  - A PEX response carries at most 200 peers. A node sends a random 200 of its
+    connected peers, and a receiver ignores the rest.
+  - At most 8 addresses are kept for a discovered peer, and the node dials a
+    discovered peer only at the addresses it kept.
+  - Once the peerstore holds 1000 peers with addresses, new discovered peers
+    are skipped, unless they were added explicitly (persistent, whitelisted,
+    validator or bootnode peers). Peers from the address book aren't limited.
+  - Discovered peers go through the connection gater again: in private mode
+    only whitelisted peers are stored, and blacklisted peers never are.
+- The libp2p connection manager is on. With `low = max(60, 2 ×
+  target_connections)`, it trims connections above `low + 40` down to `low`.
+  It drops crawlers and peers without the required protocols first, and never
+  persistent whitelisted peers. New connections have a one-minute grace period.
+  A disconnected peer is reconnected right away only while the node is below
+  `target_connections` or if the peer was added explicitly; otherwise the
+  regular peer maintenance reconnects when needed. (CO48-97, #65)
+
+  P2P only: block execution and the app hash don't change.
+
 ## 0.12.4 - 2026-11-27
 
 Block execution and the app hash don't change, so validators can upgrade one at
