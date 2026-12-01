@@ -48,8 +48,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
 ### Fixed
 
 - `string_agg` and `array_agg` no longer depend on the order in which Postgres
-  reads rows (IDOS-99, CO48-72). The generated SQL now always orders their
-  input by the aggregate's own arguments:
+  reads rows (#71, IDOS-99, CO48-72). The generated SQL now always orders
+  their input by the aggregate's own arguments:
   - `string_agg(x, d)` → `string_agg(x, d ORDER BY x, d)`, and the `DISTINCT`
     form the same way, with both arguments cast to `TEXT`.
   - `array_agg(DISTINCT x)` → `array_agg(DISTINCT x ORDER BY x)`.
