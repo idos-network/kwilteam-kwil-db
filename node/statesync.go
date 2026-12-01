@@ -284,12 +284,11 @@ func (ss *StateSyncService) fetchAnchorBlock(ctx context.Context, height int64, 
 	return nil, nil, fmt.Errorf("no trusted provider returned a valid block at height %d", height)
 }
 
-// verifyAnchorBlock checks that blk is the block at height with hash, that its
-// transactions match its header, and that ci commits to appHash, the app hash
-// of the restored snapshot state.
-func verifyAnchorBlock(height int64, appHash, hash types.Hash, blk *ktypes.Block, ci *ktypes.CommitInfo) error {
+// verifyBlock checks that blk is the block at height with hash and that its
+// transactions match its header.
+func verifyBlock(height int64, hash types.Hash, blk *ktypes.Block) error {
 	if blk.Header.Height != height {
-		return fmt.Errorf("block height %d does not match snapshot height %d", blk.Header.Height, height)
+		return fmt.Errorf("block height %d does not match requested height %d", blk.Header.Height, height)
 	}
 	if blkHash := blk.Hash(); blkHash != hash {
 		return fmt.Errorf("block hash %s does not match the response hash %s", blkHash, hash)
@@ -299,6 +298,16 @@ func verifyAnchorBlock(height int64, appHash, hash types.Hash, blk *ktypes.Block
 	}
 	if merkleRoot := blk.CalcMerkleRoot(); merkleRoot != blk.Header.MerkleRoot {
 		return fmt.Errorf("merkle root mismatch, header %s, computed %s", blk.Header.MerkleRoot, merkleRoot)
+	}
+	return nil
+}
+
+// verifyAnchorBlock checks that blk is the block at height with hash, that its
+// transactions match its header, and that ci commits to appHash, the app hash
+// of the restored snapshot state.
+func verifyAnchorBlock(height int64, appHash, hash types.Hash, blk *ktypes.Block, ci *ktypes.CommitInfo) error {
+	if err := verifyBlock(height, hash, blk); err != nil {
+		return err
 	}
 	if ci == nil {
 		return errors.New("missing commit info")

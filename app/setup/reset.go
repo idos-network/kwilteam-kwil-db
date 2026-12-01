@@ -2,7 +2,9 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/trufnetwork/kwil-db/app/custom"
@@ -103,6 +105,14 @@ func ResetCmd() *cobra.Command {
 				leaderFile := config.LeaderUpdatesFilePath(rootDir)
 				os.Remove(leaderFile) // ignore error
 				fmt.Println("Leader file removed", leaderFile)
+
+				// The vote lock belongs to the removed chain. A vote left behind
+				// for the first block would refuse a new network's first block.
+				voteLockFile := config.VoteLockFilePath(rootDir)
+				if err := os.Remove(voteLockFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("postgres state and blockstore were reset, but removing the vote lock failed: %w", err)
+				}
+				fmt.Println("Vote lock file removed", voteLockFile)
 			}
 
 			return nil

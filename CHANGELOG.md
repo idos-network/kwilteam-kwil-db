@@ -47,6 +47,42 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ### Fixed
 
+- `string_agg` and `array_agg` no longer depend on the order in which Postgres
+  reads rows (#71, IDOS-99, CO48-72). The generated SQL now always orders
+  their input by the aggregate's own arguments:
+  - `string_agg(x, d)` → `string_agg(x, d ORDER BY x, d)`, and the `DISTINCT`
+    form the same way, with both arguments cast to `TEXT`.
+  - `array_agg(DISTINCT x)` → `array_agg(DISTINCT x ORDER BY x)`.
+    `array_agg(x)` was already ordered.
+  - A user `ORDER BY` comes first and the arguments follow as a tie-breaker, so
+    `array_agg(x ORDER BY y)` → `array_agg(x ORDER BY y, x)`.
+
+  Before, `string_agg` without `ORDER BY`, and any order-sensitive aggregate
+  with an `ORDER BY` that had ties, returned rows in the order Postgres read
+  them. That order can differ between validators (other plans, Postgres
+  versions or physical row order), so a stored result could differ per node.
+  `string_agg(...) OVER (...)` now fails with
+  `aggregate ORDER BY is not implemented for window functions`, the same way on
+  every node, as `array_agg(...) OVER (...)` already did. Before, it returned
+  rows in an order Postgres picked. Literals in a `string_agg` delimiter
+  (such as `')'` or `' ORDER BY '`) no longer break a user `ORDER BY`.
+
+  A statement that uses `COLLATE` can't use `string_agg` or `array_agg` any
+  more; it fails with `illegal aggregate: "string_agg" cannot be used in a
+  statement that uses COLLATE`. Under the `nocase` collation, `'Alice'` and
+  `'alice'` are equal, so their order, and with `DISTINCT` which one is kept,
+  would still be up to Postgres. Ordering by the arguments can't break that
+  tie, and a collation can only come from `COLLATE` in the statement itself.
+
+  This changes block execution (minor version bump), for statements that use
+  `string_agg`, or `array_agg` with `DISTINCT`, with an `ORDER BY` that has
+  ties or together with `COLLATE`. No idOS action does, and raw statements are
+  admitted from the database owner only. While versions are mixed, a block
+  that contains such a statement can give a different app hash on upgraded and
+  older validators, so roll it out to all validators together. A node
+  replaying blocks from before the upgrade can get a different app hash if
+  such a statement ran then; start new nodes from a snapshot taken after the
+  upgrade.
 - Nested action and extension method calls are limited to 64 levels (the
   top-level call counts as one). Past that, the call fails with
   `maximum call depth exceeded` and the transaction fails with
@@ -72,6 +108,35 @@ version 0.10.1). Upstream history before that point isn't listed here.
   mempool, so a restart before the tx landed dropped the vote for good. The node
   now clears the flag for all stored events at startup. The local event store
   changes; block execution and the app hash don't.
+- Accounts: `Accounts.Rollback` now clears the account cache (#64, FAB-16).
+  `GetAccount` reads through the block transaction, so an account created in a
+  block could be cached before the block committed. If the block was then
+  discarded (a consensus reset or rollback), the cache kept the account, with
+  its nonce and balance, until the node restarted. That node then rejected the
+  account's replayed nonce-1 transaction and diverged from the others. After a
+  rollback the cache refills from the database. Block execution and the app
+  hash don't change.
+- `kwild snapshot create` treats rows inside `COPY ... FROM stdin;` blocks of
+  the `pg_dump` output as data (#66, CF2-kwil-db-1). Before, it switched to
+  parsing validators on any line starting with
+  `COPY kwild_voting.voters ... FROM stdin;`, including a user table row, so
+  one such row followed by another made the command fail with
+  `invalid voter line`. On idOS any EVM key can write one through
+  `set_caller_payer`. User rows starting with `--` and empty rows of
+  single-column tables were also dropped from the snapshot; they're kept now.
+  Block execution and the app hash don't change.
+- A broadcast that waits for the commit (`sync` 1, `--sync` in kwil-cli) no
+  longer reports a committed transaction as a timeout (#69, IDOS-19). The node
+  subscribed to the transaction's result only after putting it in the mempool
+  and announcing it, and commit notifies only existing subscribers. If a leader
+  committed the transaction in between, the request waited for the full
+  broadcast timeout and failed with `CodeTxTimeoutCommit`. The node now
+  subscribes first. A second waiting broadcast of the same transaction still
+  fails with `transaction already exists`. Commit no longer blocks if a block
+  repeats a waited-for transaction (only a faulty leader proposes one): the
+  broadcast gets the first result. Block execution and the app hash don't
+  change.
+
 - The engine's in-memory state is restored when the database transaction it
   belongs to rolls back (#70, IDOSAPPS-533, IDOS-71, IDOS-84). The engine
   rolled back only the in-memory changes of a call that failed: deployed
@@ -106,6 +171,83 @@ version 0.10.1). Upstream history before that point isn't listed here.
   (the upgrade does) clears drift it already has, so validators can upgrade one
   at a time. Until all of them run this version, don't withdraw the bridge
   balance (`request_balance_withdrawal`).
+
+### Security
+
+- Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
+  one response of under 1 MB added thousands of attacker-chosen peers.
+  (CO48-97, #65)
+  - A PEX response carries at most 200 peers. A node sends a random 200 of its
+    connected peers, and a receiver ignores the rest.
+  - At most 8 addresses are kept for a discovered peer, and the node dials a
+    discovered peer only at the addresses it kept.
+  - Once the peerstore holds 1000 peers with addresses, new discovered peers
+    are skipped, unless they were added explicitly (persistent, whitelisted,
+    validator or bootnode peers). Peers from the address book aren't limited.
+  - Discovered peers go through the connection gater again: in private mode
+    only whitelisted peers are stored, and blacklisted peers never are.
+- The libp2p connection manager is on. With `low = max(60, 2 ×
+  target_connections)`, it trims connections above `low + 40` down to `low`.
+  It drops crawlers and peers without the required protocols first, and never
+  persistent whitelisted peers. New connections have a one-minute grace period.
+  A disconnected peer is reconnected right away only while the node is below
+  `target_connections` or if the peer was added explicitly; otherwise the
+  regular peer maintenance reconnects when needed. (CO48-97, #65)
+
+  P2P only: block execution and the app hash don't change.
+- Block sync by height checks the block a peer sends before using it: the
+  block must be at the requested height, hash to the block hash in the
+  response, and its transactions must match the header (count and merkle root).
+  If not, the node logs it and asks the next peer. Before, the node took the
+  first response it could decode, and the commit info signatures were checked
+  only against the hash the peer claimed. A peer could send a real hash and
+  commit info with another body, and a syncing or catching-up node executed it,
+  got an app hash mismatch and halted, or failed the sync on a bad merkle root.
+  Block announcements and statesync already checked this. Block execution and
+  the app hash don't change. (#67, CF2-kwil-db-4)
+- A validator signs an Ack for at most one block per height. Before, when the
+  leader sent a different block for the same height with a later timestamp,
+  the validator dropped the block it had voted for and voted again, so a
+  leader that equivocates could collect Acks for two blocks and commit
+  different blocks at one height on different nodes. (#72, IDOS-125)
+  - Before it sends an Ack, the validator writes the height, parent and block
+    hash to `<root>/vote-lock.json` and syncs it, so a restart doesn't forget
+    the vote. It then refuses other blocks at that height, logs each one once
+    (`Refusing block proposal: already voted for a different block at this
+    height`) and doesn't download them. It still commits any block at that
+    height that comes with a valid commit certificate. If the file can't be
+    written, it sends no Ack and rolls the block back, and executes it again
+    when the leader rebroadcasts it.
+  - The vote stops binding once the height is committed, or when the node
+    applies `kwild validators replace-leader` at that height and the vote was
+    for the replaced leader's block. That release lasts until a restart: on
+    disk the vote stays until the node votes again, so if the node restarts
+    before the height is committed and doesn't apply the replacement again
+    (a rollback or a later `replace-leader` removes the pending one), the vote
+    binds again. A Reset from the leader doesn't release it. A validator votes
+    only for blocks signed by the leader it currently follows, so a proposal
+    from the replaced leader that is still queued gets no vote, and the new
+    leader's block replaces the replaced leader's block whatever their
+    timestamps.
+  - The leader writes its proposal, with the block, to the same file before it
+    broadcasts it. After a restart it proposes that block again, not a new
+    one that the validators which voted would refuse. After a
+    `kwild block reset` the leader proposes a new block, as before.
+  - A validator that hasn't voted yet (still executing) still switches to a
+    later proposal. If validators already voted when the leader's operator
+    runs `kwild block reset`, they refuse the new block, and the network stays
+    at that height when not enough validators are left to reach a majority. To
+    release a vote, stop the node and delete `vote-lock.json`; only do that if
+    the block it voted for can't be committed, since releasing votes is what
+    lets a leader commit two blocks. `kwild setup reset --all` deletes it.
+  - This protects against a lone equivocating leader when the number of
+    validators is even (two majorities share at least two validators, so
+    another one would have to vote twice). With an odd number, two majorities
+    can share only the leader.
+
+  Block execution and the app hash don't change. Upgrade the leader first:
+  an older leader that restarts in the middle of a round proposes a new
+  block, which upgraded validators that voted would refuse.
 
 ## 0.12.4 - 2026-11-27
 

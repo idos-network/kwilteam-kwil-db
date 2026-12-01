@@ -105,18 +105,25 @@ func (s *sqlGenerator) VisitExpressionFunctionCall(p0 *parse.ExpressionFunctionC
 			for _, term := range p0.OrderBy {
 				ob = append(ob, term.Accept(s).(string))
 			}
-			// Replace/append ORDER BY strictly within the function's own parentheses (balanced scan)
+			// Replace/append ORDER BY strictly within the function's own parentheses (balanced scan).
+			// Parentheses and " ORDER BY " inside text literals (such as a
+			// string_agg delimiter) are skipped. Literals are always written
+			// as '...' with '' for a quote, so toggling on every quote is enough.
 			closeIdx := strings.LastIndex(pgFmt, ")")
 			if closeIdx > -1 {
 				// find matching '(' for that last ')'
 				depth := 0
 				openIdx := -1
+				inQuote := false
 			scan:
 				for i := closeIdx; i >= 0; i-- {
-					switch pgFmt[i] {
-					case ')':
+					switch {
+					case pgFmt[i] == '\'':
+						inQuote = !inQuote
+					case inQuote:
+					case pgFmt[i] == ')':
 						depth++
-					case '(':
+					case pgFmt[i] == '(':
 						depth--
 						if depth == 0 {
 							openIdx = i
@@ -127,25 +134,33 @@ func (s *sqlGenerator) VisitExpressionFunctionCall(p0 *parse.ExpressionFunctionC
 				if openIdx >= 0 {
 					// work on contents without surrounding parens
 					inner := pgFmt[openIdx+1 : closeIdx]
-					// find a top-level " ORDER BY " (not inside nested parens)
+					// find a top-level " ORDER BY " (not inside nested parens or literals)
 					obIdx := -1
 					depth2 := 0
+					inQuote = false
+				find:
 					for i := 0; i+10 <= len(inner); i++ {
-						switch inner[i] {
-						case '(':
+						switch {
+						case inner[i] == '\'':
+							inQuote = !inQuote
+						case inQuote:
+						case inner[i] == '(':
 							depth2++
-						case ')':
+						case inner[i] == ')':
 							if depth2 > 0 {
 								depth2--
 							}
-						}
-						if depth2 == 0 && strings.HasPrefix(inner[i:], " ORDER BY ") {
+						case depth2 == 0 && strings.HasPrefix(inner[i:], " ORDER BY "):
 							obIdx = i
-							break
+							break find
 						}
 					}
 					if obIdx >= 0 {
-						inner = inner[:obIdx] + " ORDER BY " + strings.Join(ob, ", ")
+						// The function's own ORDER BY stays after the user's
+						// terms as a tie-breaker: a user ORDER BY that is not
+						// a total order would otherwise leave the order of
+						// equal rows to Postgres, which can differ per node (IDOS-99).
+						inner = inner[:obIdx] + " ORDER BY " + strings.Join(ob, ", ") + ", " + inner[obIdx+len(" ORDER BY "):]
 					} else {
 						inner = strings.TrimRight(inner, " ")
 						if inner != "" {

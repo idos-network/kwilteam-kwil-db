@@ -218,97 +218,20 @@ func PGDump(ctx context.Context, dbName, dbUser, dbPass, dbHost, dbPort string, 
 	defer pgDumpOutput.Close()
 
 	hasher := sha256.New()
-	var inVotersBlock, schemaStarted bool
-	var validatorCount int64
 	genCfg := config.DefaultGenesisConfig()
-	// genCfg.Alloc = make(map[string]*big.Int)
 	multiWriter := io.MultiWriter(gzipWriter, hasher)
-	var totalBytes int64
 
 	// Sanitize the output of pg_dump to include only the necessary tables and data
-	reader := bufio.NewReader(pgDumpOutput)
-
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return -1, nil, "", nil, fmt.Errorf("failed to read pg_dump output: %w", err)
+	validators, totalBytes, err := sanitizeDump(pgDumpOutput, multiWriter)
+	if err != nil {
+		// Prefer pg_dump's own error if it failed (e.g. a truncated dump).
+		pgDumpOutput.Close()
+		if waitErr := pgDumpCmd.Wait(); waitErr != nil && stderr.Len() > 0 {
+			return -1, nil, "", nil, fmt.Errorf("%w: %s", err, stderr.String())
 		}
-
-		trimLine := strings.TrimSpace(line)
-
-		// Remove whitespaces, set and select statements, process voters table
-		if inVotersBlock {
-			// Example voter: \\xdae5e91f74b95a9db05fc0f1f8c07f95	\\x9e52ff636caf4988e72e4ac865e6ef83a1e262d1a6376a300f3db8884e1f2253	1
-
-			if trimLine == `\.` { // End of voters block
-				inVotersBlock = false
-				n, err := multiWriter.Write([]byte(line)) // line includes the \n
-				if err != nil {
-					return -1, nil, "", nil, fmt.Errorf("failed to write to gzip writer: %w", err)
-				}
-				totalBytes += int64(n)
-				continue
-			}
-
-			strs := strings.Split(trimLine, "\t")
-			if len(strs) != 3 {
-				return -1, nil, "", nil, fmt.Errorf("invalid voter line: %s", trimLine)
-			}
-
-			voterID, err := hex.DecodeString(strs[1][3:]) // Remove the leading \\x
-			if err != nil {
-				return -1, nil, "", nil, fmt.Errorf("failed to decode voter ID: %w", err)
-			}
-
-			// voterID is the encoded public key
-			pubkey, keyType, err := voting.DecodePubKey(voterID)
-			if err != nil {
-				return -1, nil, "", nil, fmt.Errorf("failed to decode public key: %w", err)
-			}
-
-			power, err := strconv.ParseInt(strs[2], 10, 64)
-			if err != nil {
-				return -1, nil, "", nil, fmt.Errorf("failed to parse power: %w", err)
-			}
-
-			genCfg.Validators = append(genCfg.Validators, &types.Validator{
-				AccountID: types.AccountID{
-					Identifier: pubkey,
-					KeyType:    keyType,
-				},
-				Power: power,
-			})
-			validatorCount++
-		} else {
-			if line == "" || trimLine == "" { // Skip empty lines
-				continue
-			} else if strings.HasPrefix(trimLine, "--") { // Skip comments
-				continue
-			} else if !schemaStarted && (strings.HasPrefix(trimLine, "SET") || strings.HasPrefix(trimLine, "SELECT") || strings.HasPrefix(trimLine, `\connect`) || strings.HasPrefix(trimLine, "CREATE DATABASE")) {
-				// Skip SET and SELECT and connect and create database statements
-				continue
-			} else {
-				// Start of schema
-				if !schemaStarted && (strings.HasPrefix(trimLine, "CREATE SCHEMA") || strings.HasPrefix(trimLine, "CREATE TABLE") || strings.HasPrefix(trimLine, "CREATE FUNCTION")) {
-					schemaStarted = true
-				}
-
-				if strings.HasPrefix(trimLine, "COPY kwild_voting.voters") && strings.Contains(trimLine, "FROM stdin;") {
-					inVotersBlock = true
-				}
-
-				// Write the sanitized line to the gzip writer
-				n, err := multiWriter.Write([]byte(line)) // line includes the \n
-				if err != nil {
-					return -1, nil, "", nil, fmt.Errorf("failed to write to gzip writer: %w", err)
-				}
-				totalBytes += int64(n)
-			}
-		}
+		return -1, nil, "", nil, err
 	}
+	genCfg.Validators = validators
 
 	// Close the writer when pg_dump completes to signal EOF to sed
 	if err := pgDumpCmd.Wait(); err != nil {
@@ -404,6 +327,133 @@ func networkLeader(ctx context.Context, dbName, dbUser, dbPass, dbHost, dbPort s
 	}
 
 	return params.Leader, nil
+}
+
+// sanitizeDump copies the plain-format pg_dump output from r to w, dropping
+// comments, blank lines and the session SET/SELECT preamble, and collects the
+// validators from the kwild_voting.voters COPY block. It returns the
+// validators and the number of bytes written.
+//
+// Rows inside COPY ... FROM stdin; data blocks are user data: they are copied
+// verbatim and never interpreted as statements, so a row that happens to look
+// like a COPY header, a comment or a blank line cannot change how the rest of
+// the dump is parsed or be dropped from the snapshot.
+func sanitizeDump(r io.Reader, w io.Writer) (validators []*types.Validator, totalBytes int64, err error) {
+	var inCopyBlock, inVotersBlock, schemaStarted bool
+
+	write := func(line string) error {
+		n, err := w.Write([]byte(line)) // line includes the \n
+		if err != nil {
+			return fmt.Errorf("failed to write to gzip writer: %w", err)
+		}
+		totalBytes += int64(n)
+		return nil
+	}
+
+	reader := bufio.NewReader(r)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, 0, fmt.Errorf("failed to read pg_dump output: %w", err)
+		}
+
+		if inCopyBlock {
+			// pg_dump escapes backslashes in data, so a line that is exactly
+			// `\.` can only be the end-of-data marker.
+			if strings.TrimRight(line, "\r\n") == `\.` {
+				inCopyBlock, inVotersBlock = false, false
+				if err := write(line); err != nil {
+					return nil, 0, err
+				}
+				continue
+			}
+
+			if inVotersBlock {
+				// Example voter: \\xdae5e91f74b95a9db05fc0f1f8c07f95	\\x9e52ff636caf4988e72e4ac865e6ef83a1e262d1a6376a300f3db8884e1f2253	1
+				v, err := parseVoterLine(strings.TrimSpace(line))
+				if err != nil {
+					return nil, 0, err
+				}
+				validators = append(validators, v)
+				// The voters rows are not written to the snapshot; the new
+				// network gets its validators from genesis.
+				continue
+			}
+
+			if err := write(line); err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+
+		trimLine := strings.TrimSpace(line)
+
+		// Remove whitespaces, comments and the SET/SELECT preamble.
+		if trimLine == "" { // Skip empty lines
+			continue
+		} else if strings.HasPrefix(trimLine, "--") { // Skip comments
+			continue
+		} else if !schemaStarted && (strings.HasPrefix(trimLine, "SET") || strings.HasPrefix(trimLine, "SELECT") || strings.HasPrefix(trimLine, `\connect`) || strings.HasPrefix(trimLine, "CREATE DATABASE")) {
+			// Skip SET and SELECT and connect and create database statements
+			continue
+		}
+
+		// Start of schema
+		if !schemaStarted && (strings.HasPrefix(trimLine, "CREATE SCHEMA") || strings.HasPrefix(trimLine, "CREATE TABLE") || strings.HasPrefix(trimLine, "CREATE FUNCTION")) {
+			schemaStarted = true
+		}
+
+		if strings.HasPrefix(trimLine, "COPY ") && strings.HasSuffix(trimLine, "FROM stdin;") {
+			inCopyBlock = true
+			inVotersBlock = strings.HasPrefix(trimLine, "COPY kwild_voting.voters ")
+		}
+
+		// Write the sanitized line
+		if err := write(line); err != nil {
+			return nil, 0, err
+		}
+	}
+
+	if inCopyBlock {
+		return nil, 0, errors.New("pg_dump output ended inside a COPY data block")
+	}
+
+	return validators, totalBytes, nil
+}
+
+// parseVoterLine parses one row of the kwild_voting.voters COPY block.
+func parseVoterLine(trimLine string) (*types.Validator, error) {
+	strs := strings.Split(trimLine, "\t")
+	if len(strs) != 3 {
+		return nil, fmt.Errorf("invalid voter line: %s", trimLine)
+	}
+
+	voterID, err := hex.DecodeString(strings.TrimPrefix(strs[1], `\\x`)) // Remove the leading \\x
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode voter ID: %w", err)
+	}
+
+	// voterID is the encoded public key
+	pubkey, keyType, err := voting.DecodePubKey(voterID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode public key: %w", err)
+	}
+
+	power, err := strconv.ParseInt(strs[2], 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse power: %w", err)
+	}
+
+	return &types.Validator{
+		AccountID: types.AccountID{
+			Identifier: pubkey,
+			KeyType:    keyType,
+		},
+		Power: power,
+	}, nil
 }
 
 // kwil-cli query “{info}select name from namespaces where name != ‘info’”

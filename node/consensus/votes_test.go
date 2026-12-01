@@ -441,6 +441,7 @@ func testEngineWithValidators(t *testing.T, n int) (*ConsensusEngine, []crypto.P
 		log:          log.DiscardLogger,
 		validatorSet: make(map[string]ktypes.Validator, n),
 		state:        state{votes: make(map[string]*ktypes.VoteInfo)},
+		voteLock:     &voteLock{},
 	}
 	for i := range n {
 		priv, pub, err := crypto.GenerateSecp256k1Key(nil)

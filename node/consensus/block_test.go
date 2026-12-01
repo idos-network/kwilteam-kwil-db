@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"math/big"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,9 +10,113 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/trufnetwork/kwil-db/core/crypto"
+	"github.com/trufnetwork/kwil-db/core/crypto/auth"
+	"github.com/trufnetwork/kwil-db/core/log"
 	ktypes "github.com/trufnetwork/kwil-db/core/types"
+	"github.com/trufnetwork/kwil-db/node/mempool"
 	"github.com/trufnetwork/kwil-db/node/types"
 )
+
+// broadcastTestEngine returns a validator engine that admits any tx, and its
+// mempool, for BroadcastTx tests. A miss fails fast on the short broadcast
+// timeout.
+func broadcastTestEngine() (*ConsensusEngine, *mempool.Mempool) {
+	mp := mempool.New(1<<20, 1<<16)
+	ce := &ConsensusEngine{
+		log:                log.DiscardLogger,
+		mempool:            mp,
+		blockProcessor:     stubBlockProcessor{},
+		txSubscribers:      make(map[ktypes.Hash]chan ktypes.TxResult),
+		broadcastTxTimeout: 500 * time.Millisecond,
+	}
+	ce.role.Store(types.RoleValidator)
+	return ce, mp
+}
+
+func broadcastTestTx() *types.Tx {
+	return types.NewTx(&ktypes.Transaction{
+		Body: &ktypes.TransactionBody{
+			PayloadType: "test",
+			Payload:     []byte("test payload"),
+			Fee:         big.NewInt(1000),
+			Nonce:       1,
+		},
+		Signature: &auth.Signature{Data: []byte("fake signature"), Type: "secp256k1"},
+		Sender:    []byte("test sender"),
+	})
+}
+
+// A leader can commit a tx as soon as QueueTx stores it. BroadcastTx with
+// sync 1 must still return its result, not a timeout (IDOS-19).
+func TestBroadcastTxSyncGetsResultCommittedRightAfterQueue(t *testing.T) {
+	ce, mp := broadcastTestEngine()
+	want := ktypes.TxResult{Code: uint32(ktypes.CodeOk), Log: "committed"}
+	// The announcer runs right after QueueTx: commit the tx there.
+	ce.txAnnouncer = func(_ context.Context, txHash ktypes.Hash) {
+		mp.Remove(txHash)
+		ce.notifyTxSubscriber(txHash, want)
+	}
+
+	tx := broadcastTestTx()
+	hash, res, err := ce.BroadcastTx(context.Background(), tx, 1)
+	require.NoError(t, err)
+	require.Equal(t, tx.Hash(), hash)
+	require.Equal(t, &want, res)
+	require.Empty(t, ce.txSubscribers)
+}
+
+// A tx the mempool rejects leaves no subscriber, so a later broadcast of it
+// can still wait for its commit.
+func TestBroadcastTxSyncUnsubscribesRejectedTx(t *testing.T) {
+	ce, mp := broadcastTestEngine()
+	tx := broadcastTestTx()
+	require.NoError(t, mp.Store(tx))
+
+	_, res, err := ce.BroadcastTx(context.Background(), tx, 1)
+	require.ErrorIs(t, err, ktypes.ErrTxAlreadyExists)
+	require.Nil(t, res)
+	require.Empty(t, ce.txSubscribers)
+}
+
+// A block that repeats a tx must not block commit while the broadcast waiting
+// for it can't read yet (it may be in QueueTx, waiting for mempoolMtx). The
+// first result is kept.
+func TestNotifyTxSubscriberDoesNotBlock(t *testing.T) {
+	ce, _ := broadcastTestEngine()
+	tx := broadcastTestTx()
+	ch, err := ce.SubscribeTx(tx.Hash())
+	require.NoError(t, err)
+
+	first := ktypes.TxResult{Code: uint32(ktypes.CodeOk), Log: "first"}
+	done := make(chan struct{})
+	go func() {
+		ce.notifyTxSubscriber(tx.Hash(), first)
+		ce.notifyTxSubscriber(tx.Hash(), ktypes.TxResult{Log: "second"})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("notifyTxSubscriber blocked on a full subscriber channel")
+	}
+	require.Equal(t, first, <-ch)
+	require.Empty(t, ch)
+}
+
+// A second sync broadcast of a tx that is already waiting for its commit gets
+// the error of a tx already in the mempool and keeps the first subscription.
+func TestBroadcastTxSyncDuplicateWaiter(t *testing.T) {
+	ce, mp := broadcastTestEngine()
+	tx := broadcastTestTx()
+	_, err := ce.SubscribeTx(tx.Hash())
+	require.NoError(t, err)
+
+	_, res, err := ce.BroadcastTx(context.Background(), tx, 1)
+	require.ErrorIs(t, err, ktypes.ErrTxAlreadyExists)
+	require.Nil(t, res)
+	require.False(t, mp.Have(tx.Hash()))
+	require.Contains(t, ce.txSubscribers, tx.Hash())
+}
 
 func TestValidateProposalTimestamp(t *testing.T) {
 	prev := time.UnixMilli(1_700_000_000_000).UTC()

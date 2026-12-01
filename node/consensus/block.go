@@ -267,12 +267,29 @@ func (ce *ConsensusEngine) lastBlockInternal() (int64, time.Time) {
 // [QueueTx] followed, by P2P broadcast of the transaction, followed by
 // optionally waiting for the transaction to be mined.
 func (ce *ConsensusEngine) BroadcastTx(ctx context.Context, tx *types.Tx, sync uint8) (types.Hash, *ktypes.TxResult, error) {
+	if tx == nil {
+		return types.Hash{}, nil, errors.New("transaction signature is required")
+	}
+	txHash := tx.Hash()
+
+	// With sync 1, subscribe before the tx enters the mempool. Once QueueTx
+	// stores it, a leader can put it in a block and commit, and commit only
+	// notifies existing subscribers. Subscribing after QueueTx could miss the
+	// result and report a committed tx as a timeout (IDOS-19).
+	var subChan <-chan ktypes.TxResult
+	if sync == 1 {
+		ch, err := ce.SubscribeTx(txHash)
+		if err != nil {
+			return types.Hash{}, nil, err
+		}
+		defer ce.UnsubscribeTx(txHash) // Unsubscribe tx if BroadcastTx returns
+		subChan = ch
+	}
+
 	// check and store the transaction in the mempool
 	if err := ce.QueueTx(ctx, tx); err != nil {
 		return types.Hash{}, nil, err
 	}
-
-	txHash := tx.Hash()
 
 	// Announce the transaction to the network only if not previously announced
 	if ce.txAnnouncer != nil {
@@ -283,12 +300,6 @@ func (ce *ConsensusEngine) BroadcastTx(ctx context.Context, tx *types.Tx, sync u
 
 	// If sync is set to 1, wait for the transaction to be committed in a block.
 	if sync == 1 { // Blocking code
-		subChan, err := ce.SubscribeTx(txHash)
-		if err != nil {
-			return txHash, nil, err
-		}
-		defer ce.UnsubscribeTx(txHash) // Unsubscribe tx if BroadcastTx returns
-
 		select {
 		case txRes := <-subChan:
 			return txHash, &txRes, nil
@@ -408,14 +419,7 @@ func (ce *ConsensusEngine) commit(ctx context.Context, syncing bool) (err error)
 		txHash := txn.HashCache()
 		ce.mempool.Remove(txHash)
 
-		txRes := ce.state.blockRes.txResults[idx]
-
-		ce.subMtx.Lock()
-		subChan, ok := ce.txSubscribers[txHash]
-		if ok { // Notify the subscribers about the transaction result
-			subChan <- txRes
-		}
-		ce.subMtx.Unlock()
+		ce.notifyTxSubscriber(txHash, ce.state.blockRes.txResults[idx])
 	}
 
 	mets.RecordCommit(ctx, time.Since(ce.state.tExecuted), height) // keep this before nextState()

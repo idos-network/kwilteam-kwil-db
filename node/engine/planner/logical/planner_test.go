@@ -257,6 +257,37 @@ func Test_Planner(t *testing.T) {
 			sql:  "select sum(age) from users where sum(age)::int8 > 100",
 			err:  logical.ErrIllegalAggregate,
 		},
+		// IDOS-99: under the nondeterministic nocase collation, the order
+		// (and with DISTINCT, the choice) of equal values would be left to
+		// Postgres, so order-sensitive aggregates can't be used with COLLATE.
+		{
+			name: "string_agg over a collated argument",
+			sql:  "select string_agg(name collate nocase, ',') from users",
+			err:  logical.ErrIllegalAggregate,
+		},
+		{
+			name: "array_agg distinct with collate in a subquery",
+			sql:  "select array_agg(distinct n) from (select name collate nocase as n from users) s",
+			err:  logical.ErrIllegalAggregate,
+		},
+		{
+			name: "array_agg with collate in a cte",
+			sql:  "with c as (select name collate nocase as n from users) select array_agg(n) from c",
+			err:  logical.ErrIllegalAggregate,
+		},
+		{
+			name: "string_agg with collate in where clause",
+			sql:  "select string_agg(name, ',') from users where name = 'satoshi' collate nocase",
+			err:  logical.ErrIllegalAggregate,
+		},
+		{
+			name: "order-insensitive aggregate with collate",
+			sql:  "select count(name collate nocase) from users",
+			wt: "Return: count [int8]\n" +
+				"└─Project: {#ref(A)}\n" +
+				"  └─Aggregate: {#ref(A) = count(users.name COLLATE nocase)}\n" +
+				"    └─Scan Table: users [physical]\n",
+		},
 		{
 			name: "complex group by",
 			sql:  "select age/2, age*3 from users group by age/2, age*3",

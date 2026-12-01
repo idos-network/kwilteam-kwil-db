@@ -19,6 +19,21 @@ const (
 	ProtocolIDPrefixChainID protocol.ID = "/kwil/chain/1.0.0/"
 )
 
+// Limits on what PEX accepts from a remote peer. A peer list is untrusted
+// input: without these, one response of under 1 MB could put thousands of
+// attacker-chosen peer IDs and addresses in the peerstore (CO48-97).
+const (
+	// maxPEXPeers is the most peers a PEX response may carry. A node sends at
+	// most this many of its connected peers, and a receiver ignores the rest.
+	maxPEXPeers = 200
+	// maxAddrsPerPeer is the most addresses kept for one discovered peer.
+	maxAddrsPerPeer = 8
+	// maxDiscoveredPeers is the number of peers with addresses in the
+	// peerstore above which no new discovered peer is added. Address book,
+	// persistent and whitelisted peers are added regardless.
+	maxDiscoveredPeers = 1000
+)
+
 // DiscoveryStreamHandler sends a list of peer addresses on the stream. This
 // implements the receiving side of ProtocolIDDiscover.
 func (pm *PeerMan) DiscoveryStreamHandler(s network.Stream) {
@@ -36,6 +51,12 @@ func (pm *PeerMan) DiscoveryStreamHandler(s network.Stream) {
 	// peers = slices.DeleteFunc(peers, func(p PeerInfo) bool {
 	// 	return p.ID == pid
 	// })
+	if len(peers) > maxPEXPeers { // send a random subset that receivers accept
+		rng.Shuffle(len(peers), func(i, j int) {
+			peers[i], peers[j] = peers[j], peers[i]
+		})
+		peers = peers[:maxPEXPeers]
+	}
 
 	s.SetWriteDeadline(time.Now().Add(4 * time.Second))
 	if err := writePeers(s, pm.chainID, peers); err != nil {
@@ -94,16 +115,28 @@ func (pm *PeerMan) RequestPeers(ctx context.Context, peerID peer.ID) ([]PeerInfo
 		return nil, fmt.Errorf("peer %v is on chain %v, expected %v", peerID, chainID, pm.chainID)
 	}
 
+	if len(peers) > maxPEXPeers {
+		pm.log.Warnf("Peer %v sent %d peers, using the first %d", peerIDStringer(peerID), len(peers), maxPEXPeers)
+		peers = peers[:maxPEXPeers]
+	}
+
 	// Ensure that each received peer ID is an "identity" multihash that encodes
 	// a supported public key.
 	var okPeers []PeerInfo
+	var invalid int
 	for _, peer := range peers {
 		pk, _ := pubKeyFromPeerID(peer.ID)
 		if pk == nil {
-			pm.log.Warnf("Invalid peer ID received from %v: %v", peerID, peer.ID)
-		} else {
-			okPeers = append(okPeers, peer)
+			invalid++
+			continue
 		}
+		if len(peer.Addrs) > maxAddrsPerPeer {
+			peer.Addrs = peer.Addrs[:maxAddrsPerPeer]
+		}
+		okPeers = append(okPeers, peer)
+	}
+	if invalid > 0 {
+		pm.log.Warnf("Peer %v sent %d invalid peer IDs", peerIDStringer(peerID), invalid)
 	}
 
 	return okPeers, nil

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"math/big"
@@ -229,6 +230,21 @@ func verifyStatus(_ *testing.T, val *ConsensusEngine, status Status, height int6
 	return nil
 }
 
+// verifyRefused checks that val handled the proposal of blkHash at height on
+// parent and refused it, keeping its vote for voted.
+func verifyRefused(val *ConsensusEngine, height int64, parent, blkHash, voted types.Hash) error {
+	val.voteLock.mtx.Lock()
+	refused := val.voteLock.refused
+	val.voteLock.mtx.Unlock()
+	if refused != blkHash {
+		return fmt.Errorf("proposal %s not refused yet", blkHash)
+	}
+	if got, ok := val.voteLock.conflict(height, parent, blkHash); !ok || got != voted {
+		return fmt.Errorf("expected the vote for %s to be kept, got %s", voted, got)
+	}
+	return nil
+}
+
 func TestMain(m *testing.M) {
 	pg.UseLogger(log.New(log.WithName("DBS"), log.WithFormat(log.FormatUnstructured)))
 	m.Run()
@@ -421,6 +437,8 @@ func TestValidatorStateMachine(t *testing.T) {
 			},
 		},
 		{
+			// The validator voted for blkProp1, so it refuses the later
+			// blkProp2 for the same height, but commits it on a certificate.
 			name: "MultipleBlockProposals",
 			setup: func(t *testing.T) ([]*Config, map[string]ktypes.Validator) {
 				return generateTestCEConfig(t, 2, false)
@@ -436,12 +454,18 @@ func TestValidatorStateMachine(t *testing.T) {
 					},
 				},
 				{
-					name: "blkPropNew",
+					name: "blkPropNew (refused, voted for blkPropOld)",
 					trigger: func(t *testing.T, leader, val *ConsensusEngine) {
 						val.NotifyBlockProposal(blkProp2.blk, leader.pubKey.Bytes(), nil)
 					},
 					verify: func(t *testing.T, leader, val *ConsensusEngine) error {
-						return verifyStatus(t, val, Executed, 0, blkProp2.blkHash)
+						if err := verifyRefused(val, 1, zeroHash, blkProp2.blkHash, blkProp1.blkHash); err != nil {
+							return err
+						}
+						if _, _, b := val.info(); b == nil || b.blkHash != blkProp1.blkHash {
+							return errors.New("expected blkPropOld to stay the active proposal")
+						}
+						return verifyStatus(t, val, Executed, 0, blkProp1.blkHash)
 					},
 				},
 				{
@@ -529,6 +553,8 @@ func TestValidatorStateMachine(t *testing.T) {
 			},
 		},
 		{
+			// A Reset from the leader rolls the block back but does not undo
+			// the vote: the validator voted for blkProp1 and refuses blkProp2.
 			name: "ValidResetFlow",
 			setup: func(t *testing.T) ([]*Config, map[string]ktypes.Validator) {
 				return generateTestCEConfig(t, 2, false)
@@ -553,12 +579,15 @@ func TestValidatorStateMachine(t *testing.T) {
 					},
 				},
 				{
-					name: "blkPropNew",
+					name: "blkPropNew (refused, voted for blkPropOld)",
 					trigger: func(t *testing.T, leader, val *ConsensusEngine) {
 						val.NotifyBlockProposal(blkProp2.blk, leader.pubKey.Bytes(), nil)
 					},
 					verify: func(t *testing.T, leader, val *ConsensusEngine) error {
-						return verifyStatus(t, val, Executed, 0, blkProp2.blkHash)
+						if err := verifyRefused(val, 1, zeroHash, blkProp2.blkHash, blkProp1.blkHash); err != nil {
+							return err
+						}
+						return verifyStatus(t, val, Committed, 0, zeroHash)
 					},
 				},
 				{

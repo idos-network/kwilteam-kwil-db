@@ -37,6 +37,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	p2pconnmgr "github.com/libp2p/go-libp2p/p2p/net/connmgr"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	"github.com/multiformats/go-multiaddr"
@@ -760,6 +761,16 @@ type hostConfig struct {
 	connGater       *connmgr.ConnectionGater // pointer to check for nil
 	logger          log.Logger
 	externalAddress string // host:port
+	// targetConnections is peerman's target. The connection manager's limits
+	// are set above it.
+	targetConnections int
+}
+
+// connLimits returns the connection manager's low and high watermarks, well
+// above peerman's target so that the two don't fight over connections.
+func connLimits(targetConnections int) (low, high int) {
+	low = max(60, 2*targetConnections)
+	return low, low + 40
 }
 
 func newHost(cfg *hostConfig) (host.Host, error) {
@@ -818,15 +829,15 @@ func newHost(cfg *hostConfig) (host.Host, error) {
 
 	// listenAddrs := libp2p.ListenAddrStrings("/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/tcp/0/ws")
 
-	// The BasicConnManager can keep connections below an upper limit, dropping
-	// down to some lower limit (presumably to keep a dynamic peer list), but it
-	// won't try to initiation new connections to reach the min. Maybe this will
-	// be helpful later, so leaving as a comment:
-
-	// cm, err := connmgr.NewConnManager(60, 100, connmgr.WithGracePeriod(20*time.Minute)) // TODO: absorb this into peerman
-	// if err != nil {
-	// 	return nil, nil, err
-	// }
+	// The connection manager trims connections above connHigh down to connLow.
+	// It drops the lowest-scored peers first (peerman tags crawlers and peers
+	// without the required protocols) and never persistent whitelisted peers.
+	// It doesn't open new connections; peerman does that to reach its target.
+	connLow, connHigh := connLimits(cfg.targetConnections)
+	cm, err := p2pconnmgr.NewConnManager(connLow, connHigh, p2pconnmgr.WithGracePeriod(time.Minute))
+	if err != nil {
+		return nil, fmt.Errorf("cannot create connection manager: %w", err)
+	}
 
 	sec, secID := sec.NewScopedNoiseTransport(cfg.chainID, cfg.logger.New("SEC")) // noise.New plus chain ID check in handshake
 
@@ -851,7 +862,7 @@ func newHost(cfg *hostConfig) (host.Host, error) {
 		libp2p.ListenAddrs(sourceMultiAddr),
 		// listenAddrs,
 		libp2p.Identity(privKeyP2P),
-		// libp2p.ConnectionManager(cm),
+		libp2p.ConnectionManager(cm),
 	}
 
 	// Only add ConnectionGater if it's not nil
