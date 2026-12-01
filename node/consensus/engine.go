@@ -1228,7 +1228,9 @@ func (ce *ConsensusEngine) SubscribeTx(txHash ktypes.Hash) (<-chan ktypes.TxResu
 
 	_, ok := ce.txSubscribers[txHash]
 	if ok {
-		return nil, fmt.Errorf("tx already subscribed")
+		// Another broadcast of the same tx is waiting for it to commit. Return
+		// the error QueueTx gives for a tx already in the mempool.
+		return nil, fmt.Errorf("%w: tx already subscribed", ktypes.ErrTxAlreadyExists)
 	}
 
 	ce.txSubscribers[txHash] = ch
@@ -1240,6 +1242,22 @@ func (ce *ConsensusEngine) UnsubscribeTx(txHash ktypes.Hash) {
 	defer ce.subMtx.Unlock()
 
 	delete(ce.txSubscribers, txHash)
+}
+
+// notifyTxSubscriber sends the result of a committed tx to the broadcast
+// waiting for it, if any. It never blocks: commit calls it with mempoolMtx
+// held, and the subscriber may itself be waiting for that lock in QueueTx. If
+// a block repeats the tx, the first result is kept and later ones are dropped.
+func (ce *ConsensusEngine) notifyTxSubscriber(txHash ktypes.Hash, res ktypes.TxResult) {
+	ce.subMtx.Lock()
+	defer ce.subMtx.Unlock()
+
+	if subChan, ok := ce.txSubscribers[txHash]; ok {
+		select {
+		case subChan <- res:
+		default: // the buffer already holds a result for this tx
+		}
+	}
 }
 
 func (ce *ConsensusEngine) lastCommitHeight() int64 {

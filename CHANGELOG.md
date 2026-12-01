@@ -89,6 +89,17 @@ version 0.10.1). Upstream history before that point isn't listed here.
   `set_caller_payer`. User rows starting with `--` and empty rows of
   single-column tables were also dropped from the snapshot; they're kept now.
   Block execution and the app hash don't change.
+- A broadcast that waits for the commit (`sync` 1, `--sync` in kwil-cli) no
+  longer reports a committed transaction as a timeout (#69, IDOS-19). The node
+  subscribed to the transaction's result only after putting it in the mempool
+  and announcing it, and commit notifies only existing subscribers. If a leader
+  committed the transaction in between, the request waited for the full
+  broadcast timeout and failed with `CodeTxTimeoutCommit`. The node now
+  subscribes first. A second waiting broadcast of the same transaction still
+  fails with `transaction already exists`. Commit no longer blocks if a block
+  repeats a waited-for transaction (only a faulty leader proposes one): the
+  broadcast gets the first result. Block execution and the app hash don't
+  change.
 
 ### Security
 
