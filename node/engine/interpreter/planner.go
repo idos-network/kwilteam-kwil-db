@@ -1680,12 +1680,6 @@ func (i *interpreterPlanner) VisitCreateTableStatement(p0 *parse.CreateTableStat
 			return err
 		}
 
-		for _, ref := range createTableForeignKeys(p0) {
-			if err := exec.checkForeignKeyReference(ref); err != nil {
-				return err
-			}
-		}
-
 		// ensure the table does not already exist
 		_, err = exec.getTable("", p0.Name)
 		if err == nil {
@@ -1697,6 +1691,14 @@ func (i *interpreterPlanner) VisitCreateTableStatement(p0 *parse.CreateTableStat
 			return fmt.Errorf(`table "%s" already exists`, p0.Name)
 		} else if !errors.Is(err, engine.ErrUnknownTable) {
 			return err
+		}
+
+		// Only a table that gets created adds its foreign keys, so an
+		// IF NOT EXISTS on an existing table stays a no-op.
+		for _, ref := range createTableForeignKeys(p0) {
+			if err := exec.checkForeignKeyReference(ref); err != nil {
+				return err
+			}
 		}
 
 		err = genAndExec(exec, p0)

@@ -105,6 +105,12 @@ func Test_ForeignKeyReferencedNamespaceAuthz(t *testing.T) {
 		requireDenied(t, "SELECT")
 	})
 
+	// IF NOT EXISTS on an existing table creates nothing, so it stays a no-op.
+	t.Run("if not exists on existing table", func(t *testing.T) {
+		require.NoError(t, exec("ddl", `{dropbox}CREATE TABLE IF NOT EXISTS target (id INT PRIMARY KEY REFERENCES main.users(id));`))
+		requireDenied(t, "SELECT")
+	})
+
 	require.NoError(t, exec(defaultCaller, `GRANT SELECT ON main TO ddl;`))
 	t.Run("select only", func(t *testing.T) {
 		requireDenied(t, "ALTER")

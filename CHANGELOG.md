@@ -349,7 +349,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
   extension namespace (unless the extension itself creates it) or to a Postgres
   schema that isn't a namespace (such as `kwild_engine`) fails, the way
   `ALTER` on it does. A reference within the statement namespace still needs
-  only `CREATE` or `ALTER` on it.
+  only `CREATE` or `ALTER` on it, and `CREATE TABLE IF NOT EXISTS` on a table
+  that exists is still a no-op.
 
   This changes block execution (minor version bump), only for such DDL. On
   idOS none could run: raw statements are admitted from the database owner
