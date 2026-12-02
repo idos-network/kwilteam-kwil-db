@@ -276,12 +276,15 @@ version 0.10.1). Upstream history before that point isn't listed here.
     didn't overflow.
 
   This changes block execution (minor version bump), only for join requests
-  above the limit and for validator sets whose total would go above it. idOS
-  validators have power 1 (`kwild validators join` always asks for 1), so
-  blocks without such a request give the same results on both versions. While
-  versions are mixed, a block with a join request above the limit gives a
-  different app hash on upgraded and older validators, so keep the
-  mixed-version window short.
+  above the limit, approvals that would take the total above it, and bridge
+  `vote_epoch` calls with a total above `MaxInt64 / 2`. `kwild validators join`
+  always asks for power 1, so blocks without such a request give the same
+  results on both versions. There is no activation height, as with #60, #63
+  and #71. While versions are mixed, a block with a join request above the
+  limit gives a different app hash on upgraded and older validators, so roll it
+  out to all validators together. A node replaying blocks from before the
+  upgrade gets a different app hash if such a request ran then; start new
+  nodes from a snapshot taken after the upgrade.
 
 ## 0.12.4 - 2026-11-27
 
