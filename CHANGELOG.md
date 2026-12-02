@@ -57,7 +57,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
   hash until the difference reached hashed state, for example when a
   resolution was approved on one node and not on another. A resolution that
   expired unnoticed never surfaced it. Now the first block that writes the
-  diverging rows gets a different app hash. (IDOS-25)
+  diverging rows gets a different app hash. (#78, IDOS-25)
 
   This changes the app hash of every block that writes to the vote store, with
   no activation height: a validator vote or vote body, a validator join, leave
