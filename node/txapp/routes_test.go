@@ -523,10 +523,11 @@ func (a *mockAccount) Rollback() {}
 
 type mockValidator struct {
 	getVoterFn getVoterPowerFunc
+	validators []*types.Validator
 }
 
 func (v *mockValidator) GetValidators() []*types.Validator {
-	return nil
+	return v.validators
 }
 
 func (v *mockValidator) GetValidatorPower(_ context.Context, pubKey []byte, pubKeyType crypto.KeyType) (int64, error) {

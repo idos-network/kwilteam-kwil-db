@@ -51,6 +51,7 @@ import (
 	"github.com/trufnetwork/kwil-db/node/metrics"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 	"github.com/trufnetwork/kwil-db/node/utils/syncmap"
+	"github.com/trufnetwork/kwil-db/node/voting"
 )
 
 const (
@@ -3241,21 +3242,22 @@ func computeEpochMessageHash(merkleRoot []byte, blockHash []byte) ([]byte, error
 // Returns (totalPower, thresholdPower, error).
 // Uses ceiling division to ensure >= 2/3 of voting power is required.
 func calculateBFTThreshold(app *common.App) (int64, int64, error) {
-	// Get all validators and sum their voting power
-	validators := app.Validators.GetValidators()
-
-	var totalPower int64
-	for _, v := range validators {
-		totalPower += v.Power
+	// Get all validators and sum their voting power.
+	// idOS (IDOS-55): an unchecked sum, or totalPower*2, that overflowed int64
+	// made the threshold negative, so one vote confirmed the epoch.
+	totalPower, err := voting.TotalPower(app.Validators.GetValidators())
+	if err != nil {
+		return 0, 0, err
 	}
 
 	if totalPower == 0 {
 		return 0, 0, fmt.Errorf("no validators with voting power")
 	}
 
-	// Calculate 2/3 threshold using ceiling division: ceil(totalPower * 2 / 3)
-	// Formula: (totalPower * 2 + 3 - 1) / 3 = (totalPower * 2 + 2) / 3
-	thresholdPower := (totalPower*2 + 2) / 3
+	// Calculate 2/3 threshold using ceiling division: ceil(totalPower * 2 / 3),
+	// written as totalPower - floor(totalPower / 3) so that it can't overflow.
+	// It equals the former (totalPower*2 + 2) / 3 wherever that didn't overflow.
+	thresholdPower := totalPower - totalPower/3
 
 	return totalPower, thresholdPower, nil
 }

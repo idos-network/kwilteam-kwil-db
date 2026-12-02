@@ -473,6 +473,12 @@ func (d *validatorJoinRoute) PreTx(ctx *common.TxContext, svc *common.Service, t
 		return types.CodeEncodingError, err
 	}
 
+	// idOS (IDOS-55): the power is a uint64 here and an int64 in the request,
+	// so a larger one turned negative. The approval enforces the total limit.
+	if join.Power > uint64(voting.MaxTotalPower) {
+		return types.CodeInvalidAmount, fmt.Errorf("join power %d is above the maximum total validator power %d", join.Power, voting.MaxTotalPower)
+	}
+
 	d.power = join.Power
 	return 0, nil
 }
