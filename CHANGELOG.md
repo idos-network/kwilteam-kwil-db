@@ -332,7 +332,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
   upgrade gets a different app hash if such a request ran then; start new
   nodes from a snapshot taken after the upgrade.
 - A foreign key to a table in another namespace needs `SELECT` and `ALTER` on
-  that namespace (IDOS-41). `CREATE TABLE` and `ALTER TABLE ... ADD FOREIGN
+  that namespace (#77, IDOS-41). `CREATE TABLE` and `ALTER TABLE ... ADD FOREIGN
   KEY` checked only `CREATE` or `ALTER` on the namespace of the statement, so
   a role with that could reference any table, for example `main.users`,
   without any privilege on it, and then:
