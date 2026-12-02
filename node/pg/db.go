@@ -98,6 +98,11 @@ type DBConfig struct {
 	// any schema prefixed by "ds_".
 	// DEPRECATED: This has become baked into Kwil's DB conventions in many places.
 	SchemaFilter func(string) bool
+
+	// HashOnlySchemas are more postgres schemas whose WAL data goes into the
+	// commit ID, but not into changesets. Changesets carry what a network
+	// migration copies to the new chain: the schemas SchemaFilter selects.
+	HashOnlySchemas []string
 }
 
 const DefaultSchemaFilterPrefix = "ds_"
@@ -204,7 +209,18 @@ func NewDB(ctx context.Context, cfg *DBConfig) (*DB, error) {
 		okSchema = defaultSchemaFilter
 	}
 
-	repl, err := newReplMon(ctx, cfg.Host, cfg.Port, cfg.User, cfg.Pass, cfg.DBName, okSchema, pool.idTypes)
+	hashSchema := okSchema
+	if len(cfg.HashOnlySchemas) > 0 {
+		hashOnly := make(map[string]bool, len(cfg.HashOnlySchemas))
+		for _, schema := range cfg.HashOnlySchemas {
+			hashOnly[schema] = true
+		}
+		hashSchema = func(schema string) bool {
+			return hashOnly[schema] || okSchema(schema)
+		}
+	}
+
+	repl, err := newReplMon(ctx, cfg.Host, cfg.Port, cfg.User, cfg.Pass, cfg.DBName, hashSchema, okSchema, pool.idTypes)
 	if err != nil {
 		return nil, err
 	}

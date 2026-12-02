@@ -12,6 +12,7 @@ import (
 	"github.com/trufnetwork/kwil-db/core/crypto"
 	"github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/extensions/resolutions"
+	"github.com/trufnetwork/kwil-db/node/pg"
 	dbtest "github.com/trufnetwork/kwil-db/node/pg/test"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 	"github.com/trufnetwork/kwil-db/node/versioning"
@@ -438,6 +439,110 @@ func TestDropRetiredXrplAccessGrant(t *testing.T) {
 	got, ok := sql.Int64(ver.Rows[0][0])
 	require.True(t, ok)
 	require.Equal(t, int64(eventStoreVersion), got)
+}
+
+// TestVoteStoreWritesAreHashed checks that, with the vote store's schema in
+// HashOnlySchemas as app/node opens the DB, each kind of vote store write
+// changes the commit ID of the block transaction, the same way on every run,
+// and stays out of the changeset (IDOS-25).
+func TestVoteStoreWritesAreHashed(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.NewTestDBWithCfg(t, &pg.DBConfig{
+		PoolConfig: pg.PoolConfig{
+			ConnConfig: pg.ConnConfig{
+				Host:   "127.0.0.1",
+				Port:   "5432",
+				User:   "kwild",
+				Pass:   "kwild",
+				DBName: "kwil_test_db",
+			},
+			MaxConns: 11,
+		},
+		SchemaFilter:    func(string) bool { return false },
+		HashOnlySchemas: []string{SchemaName},
+	}, nil)
+
+	dropSchema := func() {
+		tx, err := db.BeginTx(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(ctx)
+		_, err = tx.Execute(ctx, `DROP SCHEMA IF EXISTS `+SchemaName+` CASCADE`)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit(ctx))
+	}
+	t.Cleanup(dropSchema)
+
+	// block runs fn in a prepared transaction, like a block, commits it, and
+	// returns its commit ID.
+	block := func(fn func(tx sql.DB) error) []byte {
+		tx, err := db.BeginPreparedTx(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(ctx)
+		require.NoError(t, fn(tx))
+
+		changes := make(chan any, 1)
+		var written []any
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for c := range changes {
+				written = append(written, c)
+			}
+		}()
+		id, err := tx.Precommit(ctx, changes)
+		require.NoError(t, err)
+		<-done
+		require.Empty(t, written, "vote store changes are in the changeset")
+		require.NoError(t, tx.Commit(ctx))
+		return id
+	}
+
+	emptyID := block(func(sql.DB) error { return nil })
+
+	// run applies the same blocks to a new vote store and returns their commit IDs.
+	run := func() [][]byte {
+		dropSchema()
+		vs, err := InitializeVoteStore(ctx, db)
+		require.NoError(t, err)
+
+		steps := []func(tx sql.DB) error{
+			func(tx sql.DB) error { // voters: insert
+				if err := vs.SetValidatorPower(ctx, tx, []byte("a"), crypto.KeyTypeEd25519, 100); err != nil {
+					return err
+				}
+				return vs.SetValidatorPower(ctx, tx, []byte("b"), crypto.KeyTypeSecp256k1, 100)
+			},
+			func(tx sql.DB) error { // resolutions: insert
+				return CreateResolution(ctx, tx, testEvent, 1000, []byte("a"), crypto.KeyTypeEd25519)
+			},
+			func(tx sql.DB) error { // votes: insert
+				return ApproveResolution(ctx, tx, testEvent.ID(), []byte("b"), crypto.KeyTypeSecp256k1)
+			},
+			func(tx sql.DB) error { // resolutions and votes: delete; processed: insert
+				if err := DeleteResolutions(ctx, tx, testEvent.ID()); err != nil {
+					return err
+				}
+				return MarkProcessed(ctx, tx, testEvent.ID())
+			},
+			func(tx sql.DB) error { // voters: update
+				return vs.SetValidatorPower(ctx, tx, []byte("a"), crypto.KeyTypeEd25519, 50)
+			},
+			func(tx sql.DB) error { // voters: delete
+				return vs.SetValidatorPower(ctx, tx, []byte("b"), crypto.KeyTypeSecp256k1, 0)
+			},
+		}
+
+		var ids [][]byte
+		for i, step := range steps {
+			id := block(step)
+			require.NotEqual(t, emptyID, id, "step %d: the writes are missing from the commit ID", i)
+			require.NoError(t, vs.Commit())
+			ids = append(ids, id)
+		}
+		return ids
+	}
+
+	require.Equal(t, run(), run(), "the same vote store writes hashed differently")
 }
 
 // txDB lets initializeEventStore run its upgrade inside the test transaction.
