@@ -188,17 +188,56 @@ func (e *executionContext) getTable(namespace, tableName string) (*engine.Table,
 // These rules are not handled in the accessController because they are always
 // enforced, regardless of the roles and privileges of the caller.
 func (e *executionContext) checkNamespaceMutatbility() error {
-	if e.scope.namespace == engine.InfoNamespace {
+	return e.checkNamespaceMutatbilityOf(e.scope.namespace)
+}
+
+// checkNamespaceMutatbilityOf is checkNamespaceMutatbility for any namespace.
+// It fails with engine.ErrNamespaceNotFound for a namespace the engine does
+// not know, such as a node-internal Postgres schema.
+func (e *executionContext) checkNamespaceMutatbilityOf(namespace string) error {
+	if namespace == engine.InfoNamespace {
 		return engine.ErrCannotMutateInfoNamespace
 	}
 
-	ns2, err := e.getNamespace(e.scope.namespace)
+	ns2, err := e.getNamespace(namespace)
 	if err != nil {
 		return err
 	}
 
 	if ns2.namespaceType == namespaceTypeExtension && !e.engineCtx.OverrideAuthz {
-		return fmt.Errorf(`%w: "%s"`, engine.ErrCannotMutateExtension, e.scope.namespace)
+		return fmt.Errorf(`%w: "%s"`, engine.ErrCannotMutateExtension, namespace)
+	}
+
+	return nil
+}
+
+// checkForeignKeyReference authorizes a foreign key that references a table in
+// another namespace. CREATE or ALTER on the statement namespace covers a
+// reference within it, but a reference to another namespace also acts on that
+// namespace:
+//   - it reads it: inserting a row shows whether the referenced key exists;
+//   - it changes the referenced table: Postgres attaches triggers to it, and
+//     referenced rows can no longer be deleted or have their key updated (with
+//     NO ACTION or RESTRICT), nor the table be dropped without CASCADE.
+//
+// Postgres has a REFERENCES privilege for this. Kwil has none, so the caller
+// needs what reading and changing the referenced namespace need: SELECT and
+// ALTER on it, and the namespace must be one that can be changed (not info, an
+// extension or a schema the engine does not know).
+func (e *executionContext) checkForeignKeyReference(ref *parse.ForeignKeyReferences) error {
+	namespace := ref.RefTableNamespace
+	if namespace == "" || namespace == e.scope.namespace {
+		return nil
+	}
+
+	if err := e.checkNamespaceMutatbilityOf(namespace); err != nil {
+		return fmt.Errorf(`foreign key references %s.%s: %w`, namespace, ref.RefTable, err)
+	}
+
+	for _, priv := range []privilege{_SELECT_PRIVILEGE, _ALTER_PRIVILEGE} {
+		if err := e.checkPrivilegeOnNamespace(priv, namespace); err != nil {
+			return fmt.Errorf(`foreign key references %s.%s: %w`, namespace, ref.RefTable, err)
+		}
 	}
 
 	return nil

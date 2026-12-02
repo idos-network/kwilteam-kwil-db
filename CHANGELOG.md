@@ -331,6 +331,33 @@ version 0.10.1). Upstream history before that point isn't listed here.
   out to all validators together. A node replaying blocks from before the
   upgrade gets a different app hash if such a request ran then; start new
   nodes from a snapshot taken after the upgrade.
+- A foreign key to a table in another namespace needs `SELECT` and `ALTER` on
+  that namespace (IDOS-41). `CREATE TABLE` and `ALTER TABLE ... ADD FOREIGN
+  KEY` checked only `CREATE` or `ALTER` on the namespace of the statement, so
+  a role with that could reference any table, for example `main.users`,
+  without any privilege on it, and then:
+  - see whether a key exists in the referenced table, by inserting it into its
+    own table, which revoking `SELECT` was meant to prevent;
+  - keep the referenced rows from being deleted or getting a new key (with
+    the default `NO ACTION`), and the table from being dropped without
+    `CASCADE`, in a namespace it can't write to.
+
+  Postgres has a `REFERENCES` privilege for this. Kwil has none, and adding one
+  changes the `kwild_engine.privilege_type` enum, so a reference needs what
+  reading and changing the referenced namespace need. That namespace must also
+  be one that can be changed, for the owner too: a reference to `info`, to an
+  extension namespace (unless the extension itself creates it) or to a Postgres
+  schema that isn't a namespace (such as `kwild_engine`) fails, the way
+  `ALTER` on it does. A reference within the statement namespace still needs
+  only `CREATE` or `ALTER` on it.
+
+  This changes block execution (minor version bump), only for such DDL. On
+  idOS none could run: raw statements are admitted from the database owner
+  only (#38), actions can't hold DDL, no role but the owner has `CREATE` or
+  `ALTER`, and idos-schema declares no foreign key to another namespace. There
+  is no activation height. Roll it out to all validators together. A node
+  replaying blocks from before the upgrade gets a different app hash if such a
+  statement ran then; start new nodes from a snapshot taken after the upgrade.
 
 ## 0.12.4 - 2026-11-27
 
