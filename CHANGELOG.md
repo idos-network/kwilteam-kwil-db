@@ -254,7 +254,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
   Block execution and the app hash don't change. Upgrade the leader first:
   an older leader that restarts in the middle of a round proposes a new
   block, which upgraded validators that voted would refuse.
-- The total power of the validator set can't overflow any more (IDOS-55).
+- The total power of the validator set can't overflow any more (#76, IDOS-55).
   Upstream relied on CometBFT's limit of `MaxInt64 / 8` and had none of its own
   after it dropped CometBFT. A join request could ask for any power up to
   `MaxUint64`, and the validator powers were summed unchecked. Once approved
