@@ -179,14 +179,14 @@ func proposalTestEngine(t *testing.T, prevStamp time.Time) (*ConsensusEngine, cr
 		return nil
 	}
 
-	prev := ktypes.NewBlock(3, ktypes.Hash{}, ktypes.Hash{}, ce.validatorSetHash(), ce.ConsensusParams().Hash(), prevStamp, nil)
+	prev := ktypes.NewBlock(testChainID, 3, ktypes.Hash{}, ktypes.Hash{}, ce.validatorSetHash(), ce.ConsensusParams().Hash(), prevStamp, nil)
 	ce.state.lc = &lastCommit{height: 3, blkHash: prev.Hash(), blk: prev}
 	return ce, leaderKey, acks
 }
 
 func signedProposal(t *testing.T, ce *ConsensusEngine, key crypto.PrivateKey, stamp time.Time) *blockProposal {
 	t.Helper()
-	blk := ktypes.NewBlock(4, ce.state.lc.blkHash, ce.state.lc.appHash, ce.validatorSetHash(), ce.ConsensusParams().Hash(), stamp, nil)
+	blk := ktypes.NewBlock(testChainID, 4, ce.state.lc.blkHash, ce.state.lc.appHash, ce.validatorSetHash(), ce.ConsensusParams().Hash(), stamp, nil)
 	require.NoError(t, blk.Sign(key))
 	return &blockProposal{height: 4, blkHash: blk.Hash(), blk: blk, done: func() {}}
 }
@@ -269,7 +269,7 @@ func (bodylessParamsProcessor) ConsensusParams() *ktypes.NetworkParameters {
 func bodylessTxBlock(t *testing.T, ce *ConsensusEngine) (*ktypes.Block, []byte) {
 	t.Helper()
 	tx := &ktypes.Transaction{Serialization: ktypes.SignedMsgDirect}
-	blk := ktypes.NewBlock(4, ce.state.lc.blkHash, ce.state.lc.appHash, ce.validatorSetHash(),
+	blk := ktypes.NewBlock(testChainID, 4, ce.state.lc.blkHash, ce.state.lc.appHash, ce.validatorSetHash(),
 		ce.ConsensusParams().Hash(), time.Now(), []*ktypes.Transaction{tx})
 	raw := blk.Bytes()
 	decoded, err := ktypes.DecodeBlock(raw)

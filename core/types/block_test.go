@@ -28,7 +28,9 @@ func newTx(nonce uint64, sender, payload string) *Transaction {
 }
 
 func TestDecodeBlockHeader_invalid(t *testing.T) {
-	data := strings.NewReader("0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001")
+	// A known version (0), so that decoding reaches the leader key length.
+	raw := "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+	data := strings.NewReader("\x00\x00" + raw[2:])
 	_, err := DecodeBlockHeader(data)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "encoded length is negative")
@@ -43,7 +45,7 @@ func TestGetRawBlockTx(t *testing.T) {
 		for i, pl := range txnPayloads {
 			txns[i] = newTx(uint64(i), "bob", string(pl))
 		}
-		blk := NewBlock(1, Hash{1, 2, 3}, Hash{6, 7, 8}, Hash{}, Hash{}, time.Unix(1729890593, 0), txns)
+		blk := NewBlock(testChainID, 1, Hash{1, 2, 3}, Hash{6, 7, 8}, Hash{}, Hash{}, time.Unix(1729890593, 0), txns)
 		err := blk.Sign(privKey)
 		require.NoError(t, err)
 		return EncodeBlock(blk), blk

@@ -84,7 +84,7 @@ func createTestBlock(_ *testing.T, height int64, numTxns int) (*ktypes.Block, ty
 		txs[i] = tx
 		txns[i] = rawTx
 	}
-	blk := ktypes.NewBlock(height, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{5, 5, 5},
+	blk := ktypes.NewBlock("test", height, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{5, 5, 5},
 		types.Hash{5, 5, 5}, time.Unix(1729723553+height, 0), txs)
 	return blk, fakeAppHash(height), txns
 }
@@ -289,7 +289,7 @@ func TestBlockStore_HaveTx(t *testing.T) {
 
 func TestBlockStore_StoreWithNoTransactions(t *testing.T) {
 	bs, _ := setupTestBlockStore(t)
-	block := ktypes.NewBlock(1, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{},
+	block := ktypes.NewBlock("test", 1, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{},
 		types.Hash{5, 5, 5}, time.Unix(1729723553, 0), []*ktypes.Transaction{})
 	appHash := fakeAppHash(1)
 
@@ -396,7 +396,7 @@ func TestBlockStore_StoreWithLargeTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	block := ktypes.NewBlock(1, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{},
+	block := ktypes.NewBlock("test", 1, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{},
 		types.Hash{5, 5, 5}, time.Unix(1729723553, 0), []*ktypes.Transaction{largeTx, otherTx})
 	appHash := fakeAppHash(1)
 
@@ -514,7 +514,7 @@ func testLargeBlockStore(t *testing.T, compress bool) {
 		}
 
 		// Create and store block
-		block := ktypes.NewBlock(height, prevHash, prevAppHash, types.Hash{}, types.Hash{}, time.Now(), txns)
+		block := ktypes.NewBlock("test", height, prevHash, prevAppHash, types.Hash{}, types.Hash{}, time.Now(), txns)
 		appHash := types.HashBytes([]byte(fmt.Sprintf("app-%d", height)))
 		err = bs.Store(block, &ktypes.CommitInfo{AppHash: appHash})
 		if err != nil {
@@ -629,7 +629,7 @@ func TestBlockStore_StoreAndGetResults(t *testing.T) {
 func TestBlockStore_StoreResultsEmptyBlock(t *testing.T) {
 	bs, _ := setupTestBlockStore(t)
 
-	block := ktypes.NewBlock(1, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{},
+	block := ktypes.NewBlock("test", 1, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{},
 		types.Hash{5, 5, 5}, time.Unix(1729723553, 0), []*ktypes.Transaction{})
 	appHash := fakeAppHash(1)
 

@@ -242,27 +242,37 @@ func (v *VoteInfo) UnmarshalBinary(data []byte) error {
 	return nil
 }
 
-func (v *VoteInfo) Verify(blkID Hash, appHash Hash) error {
+// voteSignBytes starts the bytes a vote signs: the chain ID, so that a vote is
+// valid only on the chain it was cast on (IDOS-7), then the block ID.
+func voteSignBytes(chainID string, blkID Hash) *bytes.Buffer {
+	var buf bytes.Buffer
+	_ = WriteCompactString(&buf, chainID) // a bytes.Buffer write does not fail
+	buf.Write(blkID[:])
+	return &buf
+}
+
+// Verify checks the vote's signature for block blkID on chain chainID, where
+// appHash is the app hash the block's commit info carries.
+func (v *VoteInfo) Verify(chainID string, blkID Hash, appHash Hash) error {
 	pubKey, err := crypto.UnmarshalPublicKey(v.Signature.PubKey, v.Signature.PubKeyType)
 	if err != nil {
 		return fmt.Errorf("failed to unmarshal public key: %w", err)
 	}
 
-	var buf bytes.Buffer
-	buf.Write(blkID[:])
+	buf := voteSignBytes(chainID, blkID)
 
 	switch v.AckStatus {
 	case AckForked:
 		if v.AppHash == nil {
 			return errors.New("missing app hash for diverged vote")
 		}
-		binary.Write(&buf, binary.LittleEndian, true)
+		binary.Write(buf, binary.LittleEndian, true)
 		buf.Write((*v.AppHash)[:])
 	case AckAgree:
-		binary.Write(&buf, binary.LittleEndian, true)
+		binary.Write(buf, binary.LittleEndian, true)
 		buf.Write(appHash[:])
 	case AckReject:
-		binary.Write(&buf, binary.LittleEndian, false)
+		binary.Write(buf, binary.LittleEndian, false)
 	}
 
 	valid, err := pubKey.Verify(buf.Bytes(), v.Signature.Data)
@@ -277,15 +287,15 @@ func (v *VoteInfo) Verify(blkID Hash, appHash Hash) error {
 	return nil
 }
 
-// SignVote signs a vote for the given block ID. This should probably go to node/types.
-func SignVote(blkID Hash, ack bool, appHash *Hash, privKey crypto.PrivateKey) (*Signature, error) {
+// SignVote signs a vote for the given block ID on chain chainID. This should
+// probably go to node/types.
+func SignVote(chainID string, blkID Hash, ack bool, appHash *Hash, privKey crypto.PrivateKey) (*Signature, error) {
 	if privKey == nil {
 		return nil, errors.New("nil private key")
 	}
 
-	var buf bytes.Buffer
-	buf.Write(blkID[:])
-	binary.Write(&buf, binary.LittleEndian, ack)
+	buf := voteSignBytes(chainID, blkID)
+	binary.Write(buf, binary.LittleEndian, ack)
 	if ack {
 		if appHash == nil {
 			return nil, errors.New("missing app hash for ack vote")

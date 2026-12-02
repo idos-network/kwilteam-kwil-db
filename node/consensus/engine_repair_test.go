@@ -20,7 +20,7 @@ func TestRepairAppAheadOfStoreRequiresCommitIntent(t *testing.T) {
 	var appHash ktypes.Hash
 	copy(appHash[:], bytes.Repeat([]byte{0xAB}, len(appHash)))
 
-	blk := ktypes.NewBlock(1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
+	blk := ktypes.NewBlock(testChainID, 1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
 	blkHash := blk.Hash()
 	fetched := false
 
@@ -49,7 +49,7 @@ func TestRepairAppAheadOfStoreUsesCommitIntent(t *testing.T) {
 	var appHash ktypes.Hash
 	copy(appHash[:], bytes.Repeat([]byte{0xAB}, len(appHash)))
 
-	blk := ktypes.NewBlock(1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
+	blk := ktypes.NewBlock(testChainID, 1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
 	blkHash := blk.Hash()
 
 	ce := &ConsensusEngine{
@@ -78,8 +78,8 @@ func TestRepairAppAheadOfStoreRejectsDecodedMismatch(t *testing.T) {
 
 	t.Run("hash", func(t *testing.T) {
 		bs := memstore.NewMemBS()
-		want := ktypes.NewBlock(1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
-		other := ktypes.NewBlock(1, ktypes.Hash{1}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
+		want := ktypes.NewBlock(testChainID, 1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
+		other := ktypes.NewBlock(testChainID, 1, ktypes.Hash{1}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
 		wantHash := want.Hash()
 
 		ce := &ConsensusEngine{
@@ -102,7 +102,7 @@ func TestRepairAppAheadOfStoreRejectsDecodedMismatch(t *testing.T) {
 
 	t.Run("height", func(t *testing.T) {
 		bs := memstore.NewMemBS()
-		blk := ktypes.NewBlock(2, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
+		blk := ktypes.NewBlock(testChainID, 2, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
 		blkHash := blk.Hash()
 
 		ce := &ConsensusEngine{

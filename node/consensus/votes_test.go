@@ -22,7 +22,7 @@ func TestVerifyVotesRejectsRepeatedSigner(t *testing.T) {
 	blkID := types.Hash{1}
 	appHash := types.Hash{2}
 
-	sig, err := ktypes.SignVote(blkID, true, &appHash, keys[0])
+	sig, err := ktypes.SignVote(testChainID, blkID, true, &appHash, keys[0])
 	require.NoError(t, err)
 	vote := &ktypes.VoteInfo{AckStatus: ktypes.AckAgree, Signature: *sig}
 
@@ -35,7 +35,7 @@ func TestVerifyVotesRejectsRepeatedSigner(t *testing.T) {
 
 	votes := make([]*ktypes.VoteInfo, 3)
 	for i := range votes {
-		sig, err := ktypes.SignVote(blkID, true, &appHash, keys[i])
+		sig, err := ktypes.SignVote(testChainID, blkID, true, &appHash, keys[i])
 		require.NoError(t, err)
 		votes[i] = &ktypes.VoteInfo{AckStatus: ktypes.AckAgree, Signature: *sig}
 	}
@@ -47,7 +47,7 @@ func TestAddVoteRejectsRepeatedSigner(t *testing.T) {
 	blkID := types.Hash{1}
 	appHash := types.Hash{2}
 
-	leaderSig, err := ktypes.SignVote(blkID, true, &appHash, keys[0])
+	leaderSig, err := ktypes.SignVote(testChainID, blkID, true, &appHash, keys[0])
 	require.NoError(t, err)
 	leaderPub := keys[0].Public()
 	ce.state.votes[string(leaderPub.Bytes())] = &ktypes.VoteInfo{
@@ -70,7 +70,7 @@ func TestAddVoteRejectsRepeatedSigner(t *testing.T) {
 	require.Contains(t, err.Error(), "duplicate vote")
 	require.Len(t, ce.state.votes, 1)
 
-	otherSig, err := ktypes.SignVote(blkID, true, &appHash, keys[1])
+	otherSig, err := ktypes.SignVote(testChainID, blkID, true, &appHash, keys[1])
 	require.NoError(t, err)
 	otherPub := keys[1].Public().Bytes()
 	err = ce.addVote(context.Background(), &vote{msg: &types.AckRes{
@@ -364,7 +364,7 @@ func runCatchup(ce *ConsensusEngine, propHeight int64, propHash types.Hash, star
 
 func leaderSignedHeader(t *testing.T, key crypto.PrivateKey, height int64) *types.OutOfSyncProof {
 	t.Helper()
-	hdr := &ktypes.BlockHeader{Height: height, Timestamp: time.UnixMilli(1).UTC()}
+	hdr := &ktypes.BlockHeader{Version: ktypes.BlockVersion, ChainID: testChainID, Height: height, Timestamp: time.UnixMilli(1).UTC()}
 	sum := hdr.Hash()
 	sig, err := key.Sign(sum[:])
 	require.NoError(t, err)
@@ -374,7 +374,7 @@ func leaderSignedHeader(t *testing.T, key crypto.PrivateKey, height int64) *type
 func outOfSyncVote(t *testing.T, key crypto.PrivateKey, blkID types.Hash, proof *types.OutOfSyncProof) *vote {
 	t.Helper()
 	status := types.NackStatusOutOfSync
-	sig, err := ktypes.SignVote(blkID, false, nil, key)
+	sig, err := ktypes.SignVote(testChainID, blkID, false, nil, key)
 	require.NoError(t, err)
 	return &vote{msg: &types.AckRes{
 		ACK:            false,
@@ -434,10 +434,15 @@ func TestVerifyVotesStillChecksSignature(t *testing.T) {
 	require.Contains(t, err.Error(), "verifying vote")
 }
 
+// testChainID is the chain of the test engines, the chain ID of
+// config.DefaultGenesisConfig that the live engine tests use.
+const testChainID = "kwil-testnet"
+
 func testEngineWithValidators(t *testing.T, n int) (*ConsensusEngine, []crypto.PrivateKey) {
 	t.Helper()
 	keys := make([]crypto.PrivateKey, n)
 	ce := &ConsensusEngine{
+		chainID:      testChainID,
 		log:          log.DiscardLogger,
 		validatorSet: make(map[string]ktypes.Validator, n),
 		state:        state{votes: make(map[string]*ktypes.VoteInfo)},

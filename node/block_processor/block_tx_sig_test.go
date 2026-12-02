@@ -82,7 +82,7 @@ func execTestProcessor(t *testing.T) (*BlockProcessor, *countingTxApp) {
 
 func executeTestBlock(t *testing.T, bp *BlockProcessor, height int64, txs ...*ktypes.Transaction) *ktypes.BlockExecResult {
 	t.Helper()
-	blk := ktypes.NewBlock(height, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Unix(1_000_000, 0), txs)
+	blk := ktypes.NewBlock("test", height, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Unix(1_000_000, 0), txs)
 
 	// The proposer is another node: this processor acts as a follower.
 	_, leader := genNodeKeyAndSigner(t)

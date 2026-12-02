@@ -61,7 +61,7 @@ func (ce *ConsensusEngine) AcceptProposal(height int64, blkID, prevBlockID types
 
 		// send a nack to the leader
 		status := types.NackStatusOutOfSync
-		sig, err := ktypes.SignVote(blkID, false, nil, ce.privKey)
+		sig, err := ktypes.SignVote(ce.chainID, blkID, false, nil, ce.privKey)
 		if err != nil {
 			ce.log.Error("Error signing the voteInfo", "error", err)
 			return false
@@ -264,7 +264,7 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 		validationErr = validateProposalTimestamp(blkPropMsg.blk.Header.Timestamp, prevStamp)
 	}
 	if validationErr != nil {
-		sig, err := ktypes.SignVote(blkPropMsg.blkHash, false, nil, ce.privKey)
+		sig, err := ktypes.SignVote(ce.chainID, blkPropMsg.blkHash, false, nil, ce.privKey)
 		if err != nil {
 			return fmt.Errorf("error signing the voteInfo: %w", err)
 		}
@@ -326,7 +326,7 @@ func (ce *ConsensusEngine) processBlockProposal(ctx context.Context, blkPropMsg 
 	ce.log.Debug("Sending ack to the leader", "height", blkPropMsg.height,
 		"hash", blkPropMsg.blkHash, "appHash", ce.state.blockRes.appHash)
 
-	signature, err := ktypes.SignVote(blkPropMsg.blkHash, true, &ce.state.blockRes.appHash, ce.privKey)
+	signature, err := ktypes.SignVote(ce.chainID, blkPropMsg.blkHash, true, &ce.state.blockRes.appHash, ce.privKey)
 	if err != nil {
 		ce.log.Error("Error signing the voteInfo", "error", err)
 		return err
@@ -579,7 +579,7 @@ func (ce *ConsensusEngine) validateVote(vote *ktypes.VoteInfo, blkID, appHash kt
 		return fmt.Errorf("vote key type %s does not match validator %s", vote.Signature.PubKeyType, val.KeyType)
 	}
 	if verifySig {
-		if err := vote.Verify(blkID, appHash); err != nil {
+		if err := vote.Verify(ce.chainID, blkID, appHash); err != nil {
 			return fmt.Errorf("error verifying vote: %w", err)
 		}
 	}

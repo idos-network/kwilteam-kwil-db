@@ -164,6 +164,7 @@ func generateTestCEConfig(t *testing.T, nodes int, leaderDB bool) ([]*Config, ma
 		assert.NoError(t, err)
 
 		ceConfigs[i] = &Config{
+			ChainID:        genCfg.ChainID,
 			PrivateKey:     privKeys[i],
 			Leader:         pubKeys[0],
 			Mempool:        mp,
@@ -256,7 +257,7 @@ func addVotes(t *testing.T, blkHash, appHash ktypes.Hash, n1, n2 *ConsensusEngin
 		Votes:   make([]*ktypes.VoteInfo, 0),
 	}
 
-	sig1, err := ktypes.SignVote(blkHash, true, &appHash, n1.privKey)
+	sig1, err := ktypes.SignVote(testChainID, blkHash, true, &appHash, n1.privKey)
 	require.NoError(t, err)
 
 	ci.Votes = append(ci.Votes, &ktypes.VoteInfo{
@@ -264,7 +265,7 @@ func addVotes(t *testing.T, blkHash, appHash ktypes.Hash, n1, n2 *ConsensusEngin
 		AckStatus: ktypes.AckAgree,
 	})
 
-	sig2, err := ktypes.SignVote(blkHash, true, &appHash, n2.privKey)
+	sig2, err := ktypes.SignVote(testChainID, blkHash, true, &appHash, n2.privKey)
 	require.NoError(t, err)
 
 	ci.Votes = append(ci.Votes, &ktypes.VoteInfo{
@@ -866,11 +867,11 @@ func createBlockProposals(t *testing.T, ce *ConsensusEngine, valSet map[string]k
 
 	paramsHash := ce.blockProcessor.ConsensusParams().Hash()
 
-	blk1 := ktypes.NewBlock(1, zeroHash, zeroHash, hash, paramsHash, time.Now(), txs)
+	blk1 := ktypes.NewBlock(testChainID, 1, zeroHash, zeroHash, hash, paramsHash, time.Now(), txs)
 	err := blk1.Sign(ce.privKey)
 	require.NoError(t, err)
 
-	blk2 := ktypes.NewBlock(1, zeroHash, zeroHash, hash, paramsHash, time.Now().Add(500*time.Millisecond), txs)
+	blk2 := ktypes.NewBlock(testChainID, 1, zeroHash, zeroHash, hash, paramsHash, time.Now().Add(500*time.Millisecond), txs)
 	err = blk2.Sign(ce.privKey)
 	require.NoError(t, err)
 
@@ -948,7 +949,7 @@ func TestCELeaderTwoNodesMajorityAcks(t *testing.T) {
 	require.NotNil(t, blProp)
 
 	// node2 should send a vote to node1
-	sig, err := ktypes.SignVote(blProp.blkHash, true, &blockAppHash, ceConfigs[1].PrivateKey)
+	sig, err := ktypes.SignVote(testChainID, blProp.blkHash, true, &blockAppHash, ceConfigs[1].PrivateKey)
 	assert.NoError(t, err)
 
 	vote := &vote{
@@ -1014,10 +1015,10 @@ func TestCELeaderTwoNodesMajorityNacks(t *testing.T) {
 	assert.NotNil(t, b)
 	nextAppHash := nextAppHash(nextAppHash(zeroHash))
 
-	sig1, err := ktypes.SignVote(b.blkHash, true, &nextAppHash, ceConfigs[1].PrivateKey)
+	sig1, err := ktypes.SignVote(testChainID, b.blkHash, true, &nextAppHash, ceConfigs[1].PrivateKey)
 	assert.NoError(t, err)
 
-	sig2, err := ktypes.SignVote(b.blkHash, true, &nextAppHash, ceConfigs[2].PrivateKey)
+	sig2, err := ktypes.SignVote(testChainID, b.blkHash, true, &nextAppHash, ceConfigs[2].PrivateKey)
 	assert.NoError(t, err)
 
 	// node2 should send a vote to node1
@@ -1247,7 +1248,7 @@ func TestInitializeStateRepairsWhenAppAheadOfStore(t *testing.T) {
 	ce, err := New(cfg)
 	require.NoError(t, err)
 
-	blk := ktypes.NewBlock(1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
+	blk := ktypes.NewBlock(testChainID, 1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Now(), nil)
 	blkHash := blk.Hash()
 	commitInfo := &ktypes.CommitInfo{
 		AppHash: appHash,
