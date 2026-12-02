@@ -49,7 +49,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 - The interpreter's statement cache reuses a prepared statement only while its
   variables have the same types, and a transaction no longer runs a form of a
-  statement that a read-only call prepared (#73, IDOS-1). The cache was keyed
+  statement that a read-only call prepared (#74, IDOS-1). The cache was keyed
   on the namespace and the statement text, but the generated SQL casts each
   variable to its type (`$v` becomes `$1::NUMERIC(6,2)`) and the plan depends
   on those types too. So:
