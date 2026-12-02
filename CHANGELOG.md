@@ -48,20 +48,20 @@ version 0.10.1). Upstream history before that point isn't listed here.
   app hashes. A node replaying blocks from before the upgrade fails such a
   transaction if one was executed then, gets a different app hash and halts;
   start new nodes from a snapshot taken after the upgrade.
-- Blocks and validator votes are bound to the chain ID (IDOS-7). The block hash
-  didn't cover the chain, and a vote signed only the block ID and app hash. On
-  two networks with the same validator keys and state, such as a copy started
-  from a snapshot of the other, a block and its commit certificate from one
-  were valid on the other. Block headers are now version 1: the chain ID follows
-  the version in the encoding, so it is part of the block hash that the leader
-  signs and the votes cover. Votes also sign the chain ID ahead of the block ID.
-  Nodes reject blocks of version 0 or of another chain, votes signed for another
-  chain, and out-of-sync proofs with a header of another chain. Version 0
-  headers still decode and hash as before, so stored blocks keep their hashes
-  and the first version 1 block follows the last version 0 one. The block
-  header JSON has `chain_id` from version 1 on. In the Go API, `NewBlock`,
-  `SignVote` and `VoteInfo.Verify` take the chain ID, and `consensus.Config`
-  needs `ChainID`.
+- Blocks and validator votes are bound to the chain ID (#79, IDOS-7). The
+  block hash didn't cover the chain, and a vote signed only the block ID and
+  app hash. On two networks with the same validator keys and state, such as a
+  copy started from a snapshot of the other, a block and its commit
+  certificate from one were valid on the other. Block headers are now version
+  1: the chain ID follows the version in the encoding, so it is part of the
+  block hash that the leader signs and the votes cover. Votes also sign the
+  chain ID ahead of the block ID. Nodes reject blocks of version 0 or of
+  another chain, votes signed for another chain, and out-of-sync proofs with a
+  header of another chain. Version 0 headers still decode and hash as before,
+  so stored blocks keep their hashes and the first version 1 block follows the
+  last version 0 one. The block header JSON has `chain_id` from version 1 on.
+  In the Go API, `NewBlock`, `SignVote` and `VoteInfo.Verify` take the chain
+  ID, and `consensus.Config` needs `ChainID`.
 
   This changes consensus, with no activation height:
   - All nodes, sentries too, switch at the same height. Stop the leader, wait
