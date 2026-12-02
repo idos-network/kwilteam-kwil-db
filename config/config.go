@@ -138,6 +138,12 @@ type GenesisConfig struct {
 }
 
 func (gc *GenesisConfig) SanityChecks() error {
+	// Transactions must be signed for this chain ID (IDOS-114), so an empty
+	// one would match transactions signed for no chain.
+	if gc.ChainID == "" {
+		return errors.New("chain ID is required")
+	}
+
 	switch len(gc.StateHash) {
 	case 0, types.HashLen:
 	default:

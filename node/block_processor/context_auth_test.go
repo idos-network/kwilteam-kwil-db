@@ -68,6 +68,7 @@ func expiringTx(sender string, expiresAt time.Time) *ktypes.Transaction {
 			Payload:     []byte(`x`),
 			Fee:         big.NewInt(0),
 			Nonce:       1,
+			ChainID:     "test",
 		},
 		Sender:        edPubKey([]byte(sender)),
 		Serialization: ktypes.DefaultSignedMsgSerType,

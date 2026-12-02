@@ -280,7 +280,7 @@ func (bp *BlockProcessor) checkTx(ctx context.Context, readTx sql.Tx, ntx *types
 	}
 
 	if !recheck {
-		// Verify the correct chain ID is set, if it is set.
+		// Verify the tx is signed for this chain.
 		if err := checkTxChainID(tx, bp.chainCtx.ChainID); err != nil {
 			return err
 		}
@@ -490,8 +490,8 @@ func (bp *BlockProcessor) ExecuteBlock(ctx context.Context, req *ktypes.BlockExe
 		}
 
 		// The signature covers the chain ID, but a tx validly signed for
-		// another chain (e.g. a testnet) could still be replayed here by the
-		// proposer. Fail it like the mempool would.
+		// another chain (e.g. a testnet), or for no chain, could still be
+		// replayed here by the proposer. Fail it like the mempool would.
 		if err := checkTxChainID(tx, bp.chainCtx.ChainID); err != nil {
 			bp.updateBlockExecutionStatus(txHash)
 			txResults[i] = ktypes.TxResult{

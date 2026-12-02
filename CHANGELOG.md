@@ -29,19 +29,23 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 - Block execution checks the chain ID of every transaction in a block, as the
   mempool does, instead of relying on the check of the node that admitted it. A
-  transaction with a non-empty chain ID other than this chain's fails with
-  `CodeWrongChain` and isn't executed; the rest of the block still runs. Before,
-  a proposer could include a transaction a user signed for another chain (for
-  example a testnet) and every validator executed it. (#60, IDOS-143)
+  transaction signed for another chain fails with `CodeWrongChain` and isn't
+  executed; the rest of the block still runs. Before, a proposer could include
+  a transaction a user signed for another chain (for example a testnet) and
+  every validator executed it. (#60, IDOS-143)
+- A transaction with an empty chain ID is rejected like one signed for another
+  chain, by the mempool and by block execution: `CodeWrongChain`, `wrong chain
+  ID: transaction has no chain ID`. Before, the check was skipped when the
+  chain ID was empty, so a transaction signed without one was valid on every
+  chain. The node signs its own transactions with this chain's ID, and the Go
+  client takes the node's chain ID when none is configured. A genesis without
+  `chain_id` now fails the startup checks. (#75, IDOS-114)
 
-  This changes block execution (minor version bump), for transactions signed
-  for another chain only. The mempool has always rejected them and the node
-  signs its own transactions with this chain's ID, so an honest leader never
-  proposes one, and blocks without one give the same results on both versions:
-  validators can upgrade one at a time. While versions are mixed, a block that
-  contains such a transaction gives a different app hash on upgraded and older
-  validators, and upgraded validators can halt. Keep the mixed-version window
-  short. A node replaying blocks from before the upgrade fails such a
+  Both entries change block execution, with no activation height. Upgrade all
+  validators at the same time: older nodes still admit a transaction with an
+  empty chain ID to their mempool, so while versions are mixed anyone can get
+  one into a block, and upgraded and older validators then compute different
+  app hashes. A node replaying blocks from before the upgrade fails such a
   transaction if one was executed then, gets a different app hash and halts;
   start new nodes from a snapshot taken after the upgrade.
 
