@@ -577,7 +577,8 @@ func DeleteResolutionsByType(ctx context.Context, db sql.Executor, resTypes []st
 
 // SetValidatorPower sets the power of a voter.
 // It will create the voter if it does not exist.
-// It will return an error if a negative power is given.
+// It will return an error if a negative power is given, or if a higher
+// power would take the total power of the validator set above MaxTotalPower.
 // If set to 0, the voter will be deleted.
 func (v *VoteStore) SetValidatorPower(ctx context.Context, db sql.Executor, pubKey []byte, pubKeyType crypto.KeyType, power int64) error {
 	if power < 0 {
@@ -587,7 +588,14 @@ func (v *VoteStore) SetValidatorPower(ctx context.Context, db sql.Executor, pubK
 	pubkeyBts := encodePubKey(pubKey, pubKeyType)
 	uuid := types.NewUUIDV5(pubkeyBts)
 
-	var err error
+	// idOS (IDOS-55): keep the total power within MaxTotalPower.
+	v.mtx.Lock()
+	err := v.checkPowerIncrease(string(pubkeyBts), power)
+	v.mtx.Unlock()
+	if err != nil {
+		return err
+	}
+
 	if power == 0 {
 		_, err = db.Execute(ctx, removeVoter, uuid[:])
 	} else {

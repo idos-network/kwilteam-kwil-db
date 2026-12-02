@@ -300,6 +300,37 @@ version 0.10.1). Upstream history before that point isn't listed here.
   Block execution and the app hash don't change. Upgrade the leader first:
   an older leader that restarts in the middle of a round proposes a new
   block, which upgraded validators that voted would refuse.
+- The total power of the validator set can't overflow any more (#76, IDOS-55).
+  Upstream relied on CometBFT's limit of `MaxInt64 / 8` and had none of its own
+  after it dropped CometBFT. A join request could ask for any power up to
+  `MaxUint64`, and the validator powers were summed unchecked. Once approved
+  joins took the total above `MaxInt64`, it wrapped to a negative number, so did
+  the 2/3 threshold, and a single vote confirmed any resolution (validator
+  joins and removals, bridge events). The ERC-20 bridge's epoch threshold
+  (`totalPower*2`) wrapped once the total was above `MaxInt64 / 2`.
+  - A validator join that asks for more than `voting.MaxTotalPower`
+    (`MaxInt64 / 8`) fails with `CodeInvalidAmount`.
+  - `SetValidatorPower` refuses a power that would take the total of the set,
+    with the updates already made in the block, above `MaxTotalPower`. An
+    approved join that would is logged (`error resolving resolution`) and not
+    applied, and a genesis file with more fails when the chain is initialized.
+    Lowering a power is always allowed.
+  - If the total still doesn't fit in an int64 (a set built before this fix),
+    block execution fails instead of confirming resolutions, and the bridge's
+    `vote_epoch` fails instead of confirming the epoch. The bridge threshold is
+    now `total - total/3`, the same value as before wherever the old formula
+    didn't overflow.
+
+  This changes block execution (minor version bump), only for join requests
+  above the limit, approvals that would take the total above it, and bridge
+  `vote_epoch` calls with a total above `MaxInt64 / 2`. `kwild validators join`
+  always asks for power 1, so blocks without such a request give the same
+  results on both versions. There is no activation height, as with #60, #63
+  and #71. While versions are mixed, a block with a join request above the
+  limit gives a different app hash on upgraded and older validators, so roll it
+  out to all validators together. A node replaying blocks from before the
+  upgrade gets a different app hash if such a request ran then; start new
+  nodes from a snapshot taken after the upgrade.
 
 ## 0.12.4 - 2026-11-27
 

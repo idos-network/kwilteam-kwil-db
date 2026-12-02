@@ -343,7 +343,12 @@ func (r *TxApp) processVotes(ctx context.Context, db sql.DB, block *common.Block
 		ResolveFunc func(ctx context.Context, app *common.App, resolution *resolutions.Resolution, block *common.BlockContext) error
 	}
 
-	totalPower := r.validatorSetPower()
+	// idOS (IDOS-55): a total that overflowed int64 made the threshold
+	// negative, so one vote confirmed any resolution. Fail the block instead.
+	totalPower, err := r.validatorSetPower()
+	if err != nil {
+		return nil, fmt.Errorf("error getting total validator power: %w", err)
+	}
 
 	for _, resolutionType := range r.resTypes {
 		cfg, err := resolutions.GetResolution(resolutionType)
@@ -765,19 +770,10 @@ func (r *TxApp) GetValidators() []*types.Validator {
 	return r.Validators.GetValidators()
 }
 
-func validatorSetPower(validators []*types.Validator) int64 {
-	var totalPower int64
-	for _, v := range validators {
-		totalPower += v.Power
-	}
-	return totalPower
-}
-
 // validatorSetPower returns the total power of the current validator set
-// according to the DB.
-func (r *TxApp) validatorSetPower() int64 {
-	validators := r.Validators.GetValidators()
-	return validatorSetPower(validators)
+// according to the DB, or an error if it doesn't fit in an int64.
+func (r *TxApp) validatorSetPower() (int64, error) {
+	return voting.TotalPower(r.Validators.GetValidators())
 }
 
 // logErr logs an error to TxApp if it is not nil.

@@ -304,6 +304,7 @@ type Validators interface {
 	// validator does not exist, it will be created with the given power.
 	// If set to 0, the target validator will be deleted, and will no
 	// longer be considered a validator. It will return an error if a
-	// negative power is given.
+	// negative power is given, or if a higher power would take the total
+	// power of the validator set above voting.MaxTotalPower (idOS, IDOS-55).
 	SetValidatorPower(ctx context.Context, tx sql.Executor, pubKey []byte, pubKeyType crypto.KeyType, power int64) error
 }
