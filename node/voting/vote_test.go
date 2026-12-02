@@ -499,15 +499,16 @@ func TestVoteStoreWritesAreHashed(t *testing.T) {
 
 	emptyID := block(func(sql.DB) error { return nil })
 
-	// run applies the same blocks to a new vote store and returns their commit IDs.
-	run := func() [][]byte {
+	// run applies the same blocks to a new vote store, with power as the
+	// first voter's starting power, and returns their commit IDs.
+	run := func(power int64) [][]byte {
 		dropSchema()
 		vs, err := InitializeVoteStore(ctx, db)
 		require.NoError(t, err)
 
 		steps := []func(tx sql.DB) error{
 			func(tx sql.DB) error { // voters: insert
-				if err := vs.SetValidatorPower(ctx, tx, []byte("a"), crypto.KeyTypeEd25519, 100); err != nil {
+				if err := vs.SetValidatorPower(ctx, tx, []byte("a"), crypto.KeyTypeEd25519, power); err != nil {
 					return err
 				}
 				return vs.SetValidatorPower(ctx, tx, []byte("b"), crypto.KeyTypeSecp256k1, 100)
@@ -542,7 +543,11 @@ func TestVoteStoreWritesAreHashed(t *testing.T) {
 		return ids
 	}
 
-	require.Equal(t, run(), run(), "the same vote store writes hashed differently")
+	ids := run(100)
+	require.Equal(t, ids, run(100), "the same vote store writes hashed differently")
+
+	// A node that writes one different value gets a different commit ID.
+	require.NotEqual(t, ids[0], run(101)[0], "a different voter power hashed the same")
 }
 
 // txDB lets initializeEventStore run its upgrade inside the test transaction.
