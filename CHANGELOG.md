@@ -47,6 +47,38 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ### Fixed
 
+- The interpreter's statement cache reuses a prepared statement only while its
+  variables have the same types, and a transaction no longer runs a form of a
+  statement that a read-only call prepared (#73, IDOS-1). The cache was keyed
+  on the namespace and the statement text, but the generated SQL casts each
+  variable to its type (`$v` becomes `$1::NUMERIC(6,2)`) and the plan depends
+  on those types too. So:
+  - Two actions with the same statement text and a variable of different types
+    shared the SQL of whichever ran first. With `NUMERIC(6,2)` cached, a
+    `NUMERIC(10,4)` value was rounded to two decimals, or failed with a numeric
+    overflow.
+  - `CREATE OR REPLACE ACTION` with new parameter types kept the old SQL for
+    unchanged statements until the next table or index DDL or a restart.
+  - A read-only call (RPC `call`) that prepared a statement first also built
+    and cached its deterministic form, without default ordering (`ORDER BY`
+    every result column). A transaction that ran the statement later used that
+    form and read rows in the order Postgres returned them.
+
+  Each entry now keeps the types of its variables and is prepared again when
+  they differ. The deterministic and read-only forms are cached apart, and each
+  is prepared only by its own kind of execution. Read-only calls get rows
+  without default ordering, as they did when they prepared the statement
+  first; before, they got it if a transaction had prepared the statement.
+
+  The cache is per node and starts empty, so which SQL a node ran depended on
+  its own history (restarts, RPC calls it served), and validators could get
+  different app hashes for the same block. This changes block execution (minor
+  version bump), only where a node used a stale entry: a node with an empty
+  cache already ran what every node runs now. No idOS statement shares its text
+  with variables of other types (idos-schema `366509a`). The ordering case
+  applies to statements that both RPC calls and transactions run, and changes
+  a result only when it depends on row order. Upgraded validators can't
+  diverge from each other this way; older ones still can, as before.
 - `string_agg` and `array_agg` no longer depend on the order in which Postgres
   reads rows (#71, IDOS-99, CO48-72). The generated SQL now always orders
   their input by the aggregate's own arguments:
