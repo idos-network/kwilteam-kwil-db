@@ -187,29 +187,29 @@ func TestSignAndVerifyVote(t *testing.T) {
 	appHash := HashBytes([]byte("app-hash"))
 
 	t.Run("Valid And Corrupted Vote", func(t *testing.T) {
-		sig, err := SignVote(blkID, true, &appHash, privKey)
+		sig, err := SignVote(testChainID, blkID, true, &appHash, privKey)
 		require.NoError(t, err)
 
 		vote := &VoteInfo{
 			Signature: *sig,
 			AckStatus: AckAgree,
 		}
-		valid := vote.Verify(blkID, appHash)
+		valid := vote.Verify(testChainID, blkID, appHash)
 		require.NoError(t, valid)
 
 		// Corrupt the signature
 		vote.Signature.Data[0]++
-		valid = vote.Verify(blkID, appHash)
+		valid = vote.Verify(testChainID, blkID, appHash)
 		require.Error(t, valid)
 	})
 
 	t.Run("Sign Ack Vote With Missing AppHash", func(t *testing.T) {
-		_, err := SignVote(blkID, true, nil, privKey)
+		_, err := SignVote(testChainID, blkID, true, nil, privKey)
 		require.Error(t, err)
 	})
 
 	t.Run("Missing AppHash with AckStatusDiverge", func(t *testing.T) {
-		sig, err := SignVote(blkID, true, &appHash, privKey)
+		sig, err := SignVote(testChainID, blkID, true, &appHash, privKey)
 		require.NoError(t, err)
 
 		vote := &VoteInfo{
@@ -217,12 +217,12 @@ func TestSignAndVerifyVote(t *testing.T) {
 			AckStatus: AckForked,
 		}
 		// Vote is missing AppHash
-		valid := vote.Verify(blkID, appHash)
+		valid := vote.Verify(testChainID, blkID, appHash)
 		require.Error(t, valid)
 	})
 
 	t.Run("Incorrect AckStatus in the Vote", func(t *testing.T) {
-		sig, err := SignVote(blkID, true, &appHash, privKey)
+		sig, err := SignVote(testChainID, blkID, true, &appHash, privKey)
 		require.NoError(t, err)
 
 		vote := &VoteInfo{
@@ -230,12 +230,12 @@ func TestSignAndVerifyVote(t *testing.T) {
 			AckStatus: AckReject, // Disagreed vote should be signed with Ack = false and without AppHash
 		}
 
-		valid := vote.Verify(blkID, appHash)
+		valid := vote.Verify(testChainID, blkID, appHash)
 		require.Error(t, valid)
 	})
 
 	t.Run("Sign NACK vote without AppHash", func(t *testing.T) {
-		sig, err := SignVote(blkID, false, nil, privKey)
+		sig, err := SignVote(testChainID, blkID, false, nil, privKey)
 		require.NoError(t, err)
 
 		vote := &VoteInfo{
@@ -243,12 +243,12 @@ func TestSignAndVerifyVote(t *testing.T) {
 			AckStatus: AckReject,
 		}
 		// Vote is missing AppHash
-		valid := vote.Verify(blkID, appHash)
+		valid := vote.Verify(testChainID, blkID, appHash)
 		require.NoError(t, valid)
 	})
 
 	t.Run("Sign NACK vote with AppHash", func(t *testing.T) {
-		sig, err := SignVote(blkID, false, &appHash, privKey)
+		sig, err := SignVote(testChainID, blkID, false, &appHash, privKey)
 		require.NoError(t, err)
 
 		vote := &VoteInfo{
@@ -256,12 +256,12 @@ func TestSignAndVerifyVote(t *testing.T) {
 			AckStatus: AckReject,
 		}
 		// Vote is missing AppHash
-		valid := vote.Verify(blkID, appHash)
+		valid := vote.Verify(testChainID, blkID, appHash)
 		require.NoError(t, valid)
 	})
 
 	t.Run("Signed With Different Keys", func(t *testing.T) {
-		sig, err := SignVote(blkID, true, &appHash, privKey)
+		sig, err := SignVote(testChainID, blkID, true, &appHash, privKey)
 		require.NoError(t, err)
 		sig.PubKey = pubKey.Bytes()
 
@@ -271,15 +271,35 @@ func TestSignAndVerifyVote(t *testing.T) {
 		}
 
 		// Verify with different key
-		valid := vote.Verify(blkID, appHash)
+		valid := vote.Verify(testChainID, blkID, appHash)
 		require.Error(t, valid)
 	})
 
 	t.Run("SignVote with nil key", func(t *testing.T) {
-		_, err := SignVote(blkID, true, &appHash, nil)
+		_, err := SignVote(testChainID, blkID, true, &appHash, nil)
 		require.Error(t, err)
 	})
+
+	// A vote is valid only on the chain it was signed for (IDOS-7).
+	t.Run("Vote For Another Chain", func(t *testing.T) {
+		for _, ack := range []bool{true, false} {
+			sig, err := SignVote("other-chain", blkID, ack, &appHash, privKey)
+			require.NoError(t, err)
+
+			status := AckAgree
+			if !ack {
+				status = AckReject
+			}
+			vote := &VoteInfo{Signature: *sig, AckStatus: status}
+			require.NoError(t, vote.Verify("other-chain", blkID, appHash))
+			require.Error(t, vote.Verify(testChainID, blkID, appHash), "ack %v", ack)
+			require.Error(t, vote.Verify("", blkID, appHash), "ack %v", ack)
+		}
+	})
 }
+
+// testChainID is the chain the test votes and blocks are for.
+const testChainID = "test-chain"
 
 func TestCommitInfo(t *testing.T) {
 	privKey, _, err := crypto.GenerateSecp256k1Key(nil)
@@ -320,7 +340,7 @@ func TestCommitInfo(t *testing.T) {
 	})
 
 	t.Run("One Vote With AppHash", func(t *testing.T) {
-		sig, err := SignVote(blkID, true, &appHash, privKey)
+		sig, err := SignVote(testChainID, blkID, true, &appHash, privKey)
 		require.NoError(t, err)
 
 		vote := &VoteInfo{
@@ -346,10 +366,10 @@ func TestCommitInfo(t *testing.T) {
 	})
 
 	t.Run("More Than One Vote", func(t *testing.T) {
-		sig1, err := SignVote(blkID, true, &appHash, privKey)
+		sig1, err := SignVote(testChainID, blkID, true, &appHash, privKey)
 		require.NoError(t, err)
 
-		sig2, err := SignVote(blkID, false, nil, privKey)
+		sig2, err := SignVote(testChainID, blkID, false, nil, privKey)
 		require.NoError(t, err)
 
 		vote1 := &VoteInfo{

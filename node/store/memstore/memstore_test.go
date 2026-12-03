@@ -43,7 +43,7 @@ func createTestBlock(_ *testing.T, height int64, numTxns int) (*types.Block, typ
 		txs[i] = tx
 		txns[i] = rawTx
 	}
-	blk := types.NewBlock(height, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{5, 5, 5},
+	blk := types.NewBlock("test", height, types.Hash{2, 3, 4}, types.Hash{6, 7, 8}, types.Hash{5, 5, 5},
 		types.Hash{5, 5, 5}, time.Unix(1729723553+height, 0), txs)
 	return blk, fakeAppHash(height)
 }

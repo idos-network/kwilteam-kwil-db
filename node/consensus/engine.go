@@ -74,6 +74,7 @@ type ConsensusEngine struct {
 	checkpoint checkpoint
 
 	genesisHeight int64                       // height of the genesis block
+	chainID       string                      // blocks and votes are signed for this chain only
 	leader        crypto.PublicKey            // TODO: update with network param updates touching it
 	validatorSet  map[string]ktypes.Validator // key: hex encoded pubkey
 
@@ -177,6 +178,10 @@ type Config struct {
 	Leader crypto.PublicKey
 	// GenesisHeight is the initial height of the network.
 	GenesisHeight int64
+	// ChainID is the chain ID from the genesis config. Block headers carry it,
+	// and votes sign it, so that blocks and votes of another chain are not
+	// valid here (IDOS-7).
+	ChainID string
 
 	// ProposeTimeout is the minimum time duration to wait before proposing a new block.
 	// Leader can propose a block with transactions as soon as this timeout is reached. Default is 1 second.
@@ -331,6 +336,10 @@ type lastCommit struct {
 
 // New creates a new consensus engine.
 func New(cfg *Config) (*ConsensusEngine, error) {
+	if cfg.ChainID == "" {
+		return nil, errors.New("chain ID is required")
+	}
+
 	logger := cfg.Logger
 	if logger == nil {
 		// logger = log.DiscardLogger // for prod
@@ -382,6 +391,7 @@ func New(cfg *Config) (*ConsensusEngine, error) {
 			blkProp: nil,
 		},
 		genesisHeight:    cfg.GenesisHeight,
+		chainID:          cfg.ChainID,
 		msgChan:          make(chan consensusMessage, 1), // buffer size??
 		haltChan:         make(chan string, 1),
 		resetChan:        make(chan *resetMsg, 1),

@@ -65,7 +65,7 @@ func rollbackTestProcessor(t *testing.T, app *lifecycleTxApp) *BlockProcessor {
 
 func execBlockWithNewLeader(t *testing.T, bp *BlockProcessor) error {
 	t.Helper()
-	blk := ktypes.NewBlock(1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Unix(1_000_000, 0), nil)
+	blk := ktypes.NewBlock("test", 1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Unix(1_000_000, 0), nil)
 	_, newLeader := genNodeKeyAndSigner(t)
 	blk.Header.NewLeader = newLeader.PubKey()
 

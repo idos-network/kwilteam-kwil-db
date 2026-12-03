@@ -14,14 +14,22 @@ import (
 )
 
 const (
-	BlockVersion = 0
+	// BlockVersion is the version of the block headers this node creates and
+	// accepts. Version 0 headers have no chain ID; version 1 adds it to the
+	// encoding and so to the block hash (IDOS-7). Version 0 headers still
+	// decode and hash as before, for blocks already stored.
+	BlockVersion = 1
 )
 
 var ErrNotFound = errors.New("not found")
 
 // BlockHeader is the header of a block.
 type BlockHeader struct {
-	Version  uint16
+	Version uint16
+	// ChainID is the chain the block is for. It is part of the encoding and
+	// the hash from version 1 on, so the leader's signature and the votes
+	// for the block are valid on that chain only. Version 0 headers have none.
+	ChainID  string
 	Height   int64
 	NumTxns  uint32
 	PrevHash Hash // PrevHash is previous block's hash
@@ -61,6 +69,7 @@ type BlockHeader struct {
 
 type jsonBlockHeader struct {
 	Version     uint16 `json:"version"`
+	ChainID     string `json:"chain_id,omitempty"`
 	Height      int64  `json:"height"`
 	NumTxns     uint32 `json:"num_txns"`
 	PrevHash    Hash   `json:"prev_hash"`
@@ -86,6 +95,7 @@ func (bh BlockHeader) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(&jsonBlockHeader{
 		Version:           bh.Version,
+		ChainID:           bh.ChainID,
 		Height:            bh.Height,
 		NumTxns:           bh.NumTxns,
 		PrevHash:          bh.PrevHash,
@@ -113,6 +123,7 @@ func (bh *BlockHeader) UnmarshalJSON(b []byte) error {
 	}
 	*bh = BlockHeader{
 		Version:           jbh.Version,
+		ChainID:           jbh.ChainID,
 		Height:            jbh.Height,
 		NumTxns:           jbh.NumTxns,
 		PrevHash:          jbh.PrevHash,
@@ -132,7 +143,7 @@ type Block struct {
 	Signature []byte         `json:"sig"` // Signature is the block producer's signature (leader in our model)
 }
 
-func NewBlock(height int64, prevHash, appHash, valSetHash, paramsHash Hash, stamp time.Time, txns []*Transaction) *Block {
+func NewBlock(chainID string, height int64, prevHash, appHash, valSetHash, paramsHash Hash, stamp time.Time, txns []*Transaction) *Block {
 	numTxns := len(txns)
 	txHashes := make([]Hash, numTxns)
 	for i, tx := range txns {
@@ -141,6 +152,7 @@ func NewBlock(height int64, prevHash, appHash, valSetHash, paramsHash Hash, stam
 	merkelRoot := CalcMerkleRoot(txHashes)
 	hdr := &BlockHeader{
 		Version:     BlockVersion,
+		ChainID:     chainID,
 		Height:      height,
 		PrevHash:    prevHash,
 		PrevAppHash: appHash,
@@ -189,6 +201,17 @@ func DecodeBlockHeader(r io.Reader) (*BlockHeader, error) {
 
 	if err := binary.Read(r, SerializationByteOrder, &hdr.Version); err != nil {
 		return nil, fmt.Errorf("failed to read version: %w", err)
+	}
+	if hdr.Version > BlockVersion {
+		return nil, fmt.Errorf("unknown block header version %d", hdr.Version)
+	}
+
+	if hdr.Version >= 1 {
+		chainID, err := ReadCompactString(r)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read chain ID: %w", err)
+		}
+		hdr.ChainID = chainID
 	}
 
 	if err := binary.Read(r, SerializationByteOrder, &hdr.Height); err != nil {
@@ -253,8 +276,9 @@ func DecodeBlockHeader(r io.Reader) (*BlockHeader, error) {
 }
 
 func (bh *BlockHeader) String() string {
-	return fmt.Sprintf("BlockHeader{Version: %d, Height: %d, NumTxns: %d, PrevHash: %s, AppHash: %s, Timestamp: %s, MerkelRoot: %s}",
+	return fmt.Sprintf("BlockHeader{Version: %d, ChainID: %q, Height: %d, NumTxns: %d, PrevHash: %s, AppHash: %s, Timestamp: %s, MerkelRoot: %s}",
 		bh.Version,
+		bh.ChainID,
 		bh.Height,
 		bh.NumTxns,
 		bh.PrevHash,
@@ -263,9 +287,18 @@ func (bh *BlockHeader) String() string {
 		bh.MerkleRoot)
 }
 
+// writeBlockHeader writes the encoding of the header, which is also what its
+// hash covers. The chain ID follows the version from version 1 on; a version 0
+// header is written as before and ChainID is not written.
 func (bh *BlockHeader) writeBlockHeader(w io.Writer) error {
 	if err := binary.Write(w, SerializationByteOrder, bh.Version); err != nil {
 		return fmt.Errorf("failed to write version: %w", err)
+	}
+
+	if bh.Version >= 1 {
+		if err := WriteCompactString(w, bh.ChainID); err != nil {
+			return fmt.Errorf("failed to write chain ID: %w", err)
+		}
 	}
 
 	if err := binary.Write(w, SerializationByteOrder, bh.Height); err != nil {

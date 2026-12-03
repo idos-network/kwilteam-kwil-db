@@ -248,6 +248,7 @@ func (svc *Service) BlockHeader(_ context.Context, req *chainjson.BlockHeaderReq
 	return &chainjson.BlockHeaderResponse{
 		Height:            blockHeader.Height,
 		Version:           blockHeader.Version,
+		ChainID:           blockHeader.ChainID,
 		NumTxns:           blockHeader.NumTxns,
 		PrevHash:          blockHeader.PrevHash,
 		PrevAppHash:       blockHeader.PrevAppHash,

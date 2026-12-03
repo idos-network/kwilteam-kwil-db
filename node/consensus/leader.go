@@ -207,7 +207,7 @@ func (ce *ConsensusEngine) proposeBlock(ctx context.Context) error {
 	}
 
 	// Add its own vote to the votes map
-	sig, err := ktypes.SignVote(blkProp.blkHash, true, &ce.state.blockRes.appHash, ce.privKey)
+	sig, err := ktypes.SignVote(ce.chainID, blkProp.blkHash, true, &ce.state.blockRes.appHash, ce.privKey)
 	if err != nil {
 		return fmt.Errorf("error signing the vote: %w", err)
 	}
@@ -287,7 +287,7 @@ func (ce *ConsensusEngine) createBlockProposal(ctx context.Context) (*blockPropo
 
 	valSetHash := ce.validatorSetHash()
 	paramsHash := ce.blockProcessor.ConsensusParams().Hash()
-	blk := ktypes.NewBlock(ce.state.lc.height+1, ce.state.lc.blkHash, ce.state.lc.appHash, valSetHash, paramsHash, stamp, finalTxs)
+	blk := ktypes.NewBlock(ce.chainID, ce.state.lc.height+1, ce.state.lc.blkHash, ce.state.lc.appHash, valSetHash, paramsHash, stamp, finalTxs)
 
 	// add the leader updates to the block header if any
 	if ce.state.leaderUpdate != nil {
@@ -362,6 +362,12 @@ func (ce *ConsensusEngine) addVote(ctx context.Context, voteMsg *vote, sender st
 		// verify the proof
 		if proof.Header == nil {
 			ce.log.Warnf("Invalid vote from peer %s: missing block header in the out-of-sync proof", sender)
+			return nil // ignore, not a leader failure
+		}
+		// The signature covers the chain ID through the hash, but this node's
+		// key may also sign on another chain (IDOS-7).
+		if proof.Header.ChainID != ce.chainID {
+			ce.log.Warn("ignoring out-of-sync proof for another chain", "chainID", proof.Header.ChainID, "from", sender)
 			return nil // ignore, not a leader failure
 		}
 		hash := proof.Header.Hash()
