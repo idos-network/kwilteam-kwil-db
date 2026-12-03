@@ -15,6 +15,7 @@ import (
 	"github.com/trufnetwork/kwil-db/core/crypto"
 	"github.com/trufnetwork/kwil-db/core/log"
 	"github.com/trufnetwork/kwil-db/node/pg"
+	"github.com/trufnetwork/kwil-db/node/voting"
 )
 
 // dbOpener opens a sessioned database connection.  Note that in this function the
@@ -36,6 +37,12 @@ func newDBOpener(host, port, user, pass string, filterSchemas func(string) bool)
 				MaxConns: maxConns,
 			},
 			SchemaFilter: filterSchemas,
+			// Block execution writes the vote store (resolutions, votes,
+			// voters, processed IDs), so its changes go into the app hash,
+			// and nodes whose vote stores diverge disagree on the block
+			// that diverges. It isn't user data, so network migrations
+			// don't copy it.
+			HashOnlySchemas: []string{voting.SchemaName},
 		}
 		return pg.NewDB(ctx, cfg)
 	}

@@ -314,7 +314,9 @@ func (ws *walStats) reset() {
 
 // decodeWALData decodes a wal data message given known relations, returning
 // true if it was a commit message, or a non-negative seq value if it was a
-// special update message on the internal sentry table
+// special update message on the internal sentry table. okSchema selects the
+// schemas whose changes are hashed; changesetWriter writes only some of them
+// (see changesetIoWriter.schemaFilter).
 func decodeWALData(hasher *muhash.MuHash, walData []byte, relations map[uint32]*pglogrepl.RelationMessageV2,
 	stats *walStats, okSchema func(schema string) bool, changesetWriter *changesetIoWriter) (bool, int64, error) {
 	logicalMsg, err := parseV3(walData, false) // false: no streamed transactions, see createRepl

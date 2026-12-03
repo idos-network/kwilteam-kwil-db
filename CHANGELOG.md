@@ -48,6 +48,24 @@ version 0.10.1). Upstream history before that point isn't listed here.
   app hashes. A node replaying blocks from before the upgrade fails such a
   transaction if one was executed then, gets a different app hash and halts;
   start new nodes from a snapshot taken after the upgrade.
+- The app hash covers the vote store (`kwild_voting`): the resolutions, votes,
+  voters and processed resolution IDs that block execution writes. Its row
+  changes go into the changeset hash with those of the user namespaces. The
+  changesets that a network migration copies still carry the user namespaces
+  only. Before, these writes were left out of the app hash, so a node whose
+  vote store had diverged (a local fault, a bad snapshot) agreed on the app
+  hash until the difference reached hashed state, for example when a
+  resolution was approved on one node and not on another. A resolution that
+  expired unnoticed never surfaced it. Now the first block that writes the
+  diverging rows gets a different app hash. (#78, IDOS-25)
+
+  This changes the app hash of every block that writes to the vote store, with
+  no activation height: a validator vote or vote body, a validator join, leave
+  or removal, a resolution that is approved or expires. Upgrade all validators
+  at the same height; mixed versions disagree on the first such block. A node
+  replaying blocks from before the upgrade (block sync from genesis, for
+  example) gets a different app hash on the first such block and halts; start
+  new nodes from a snapshot taken after the upgrade.
 
 ### Fixed
 
