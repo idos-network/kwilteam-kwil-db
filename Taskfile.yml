@@ -256,6 +256,10 @@ tasks:
         fi
         # -p=1: these packages all connect to kwil_test_db.
         go test -mod=readonly -tags=ext_test,pglive -count=1 -p=1 $(cat "$pglive_list")
+        # The user service tests for withdrawal proofs and listener status read
+        # kwil_erc20_meta in kwil_test_db and need the erc20 test shims, which
+        # only build with the kwiltest tag.
+        go test -mod=readonly -tags=ext_test,kwiltest -count=1 ./node/services/jsonrpc/usersvc
         rm -f "$pglive_list"
 
   test:unit:race:

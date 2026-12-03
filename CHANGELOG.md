@@ -223,6 +223,35 @@ version 0.10.1). Upstream history before that point isn't listed here.
   a different app hash if such a failure was followed by a transaction that
   read the drifted state; start new nodes from a snapshot taken after the
   upgrade.
+- User RPC methods answer requests the node can't serve with a client error
+  instead of `-32603`, the only code the server sends as HTTP 500, and log the
+  cause of real failures:
+  - `user.get_withdrawal_proof` failed for every request with a valid epoch ID
+    and recipient, with `user does not have privilege SELECT on namespace
+    "kwil_erc20_meta"`, on a network that revokes `SELECT` on
+    `kwil_erc20_meta` from the `default` role to close ad-hoc reads through
+    `user.query` (idOS does). Its fixed reads of the bridge tables now run on
+    a read-only transaction with authorization overridden, as the extensions'
+    own reads do; `user.query` stays closed. An unknown epoch is `-32602`
+    again. The same reads in `user.listener_sync_status` failed silently, so
+    `escrow_address` and `erc20_address` were empty; a failure there is now
+    logged as a warning. Messages for real failures no longer include the
+    engine's error text.
+  - `user.changeset_metadata`, `user.changeset` and
+    `user.migration_genesis_chunk` returned `-32603`, with no log line, for
+    every request while no migration is active, and during a migration for a
+    height outside it, a height not recorded yet, a genesis snapshot not
+    created yet or an index out of range. These are now `-32602` with the
+    reason (`no active migration`, `migration data unavailable: ...`); the
+    migrator returns `ErrDataUnavailable` for them. Read failures stay
+    `-32603` and are logged with the height or chunk index.
+  - `user.authenticated_query` with an unknown `auth_type`, or a sender the
+    authenticator can't read, returned `-32603`. It now returns `-601`
+    (`ErrorIdentInvalid`), as `user.call` does.
+
+  Block execution and the app hash don't change. `task test:unit` now also
+  runs the user service tests that read `kwil_test_db` through the erc20 test
+  shims (`kwiltest` tag); CI didn't run them before.
 
 ### Security
 

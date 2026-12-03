@@ -71,6 +71,8 @@ go test ./node/services/jsonrpc/usersvc -tags=kwiltest -run "^TestGetWithdrawalP
 go test ./node/services/jsonrpc/usersvc -tags=kwiltest -run "^TestGetWithdrawalProof_ValidRequest$" -v
 ```
 
+`task test:unit` (and CI) runs every `kwiltest` test in this package after the `pglive` packages. `service_default_role_test.go` covers a network that revokes `SELECT` on `kwil_erc20_meta` from the `default` role: the withdrawal proof and the listener escrow addresses must still work, and `user.query` must stay closed.
+
 Available tests (11 total):
 - `TestGetWithdrawalProof_ValidRequest`
 - `TestGetWithdrawalProof_InvalidEpochID`
