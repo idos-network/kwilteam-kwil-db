@@ -225,7 +225,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
   upgrade.
 - User RPC methods answer requests the node can't serve with a client error
   instead of `-32603`, the only code the server sends as HTTP 500, and log the
-  cause of real failures:
+  cause of real failures (#80):
   - `user.get_withdrawal_proof` failed for every request with a valid epoch ID
     and recipient, with `user does not have privilege SELECT on namespace
     "kwil_erc20_meta"`, on a network that revokes `SELECT` on
