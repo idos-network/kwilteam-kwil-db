@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/trufnetwork/kwil-db/core/types"
@@ -783,4 +785,83 @@ func TestStreamedTransactionIsAnError(t *testing.T) {
 		_, _, err := decodeOne(msg, &changesetIoWriter{})
 		require.ErrorContains(t, err, "unexpected streamed transaction message", "message %q", m.typ)
 	}
+}
+
+// TestHashOnlySchemaStaysOutOfTheChangeset checks that a change in a schema
+// the WAL decoder only hashes (the vote store, IDOS-25) goes into the commit
+// hash but not into the changeset, and that a change in a user schema still
+// goes into both.
+func TestHashOnlySchemaStaysOutOfTheChangeset(t *testing.T) {
+	relation := func(schema, table string) []byte {
+		msg := []byte{byte(pglogrepl.MessageTypeRelation)}
+		msg = binary.BigEndian.AppendUint32(msg, 1) // relation ID
+		msg = append(msg, schema+"\x00"+table+"\x00"...)
+		msg = append(msg, 'd')                      // replica identity: default
+		msg = binary.BigEndian.AppendUint16(msg, 1) // columns
+		msg = append(msg, 1)                        // flags: part of the key
+		msg = append(msg, "id\x00"...)
+		msg = binary.BigEndian.AppendUint32(msg, pgtype.TextOID)
+		return binary.BigEndian.AppendUint32(msg, math.MaxUint32) // type modifier -1
+	}
+	insert := func(val string) []byte {
+		msg := []byte{byte(pglogrepl.MessageTypeInsert)}
+		msg = binary.BigEndian.AppendUint32(msg, 1) // relation ID
+		msg = append(msg, 'N')                      // new tuple
+		msg = binary.BigEndian.AppendUint16(msg, 1) // columns
+		msg = append(msg, 't')                      // text value
+		msg = binary.BigEndian.AppendUint32(msg, uint32(len(val)))
+		return append(msg, val...)
+	}
+
+	isUser := func(schema string) bool { return schema == "ds_x" }
+	hashed := func(schema string) bool { return isUser(schema) || schema == "kwild_voting" }
+
+	// decode returns the commit hash of the messages and what was written to
+	// the changeset.
+	decode := func(t *testing.T, msgs ...[]byte) ([32]byte, []any) {
+		ch := make(chan any, 2*len(msgs))
+		writer := &changesetIoWriter{
+			metadata:     &changesetMetadata{relationIdx: map[[2]string]int{}},
+			oidToType:    map[uint32]*datatype{pgtype.TextOID: textType},
+			csChan:       ch,
+			schemaFilter: isUser,
+		}
+		hasher := muhash.New()
+		relations := map[uint32]*pglogrepl.RelationMessageV2{}
+		for _, msg := range msgs {
+			_, _, err := decodeWALData(hasher, msg, relations, new(walStats), hashed, writer)
+			require.NoError(t, err)
+		}
+		close(ch)
+		var written []any
+		for w := range ch {
+			written = append(written, w)
+		}
+		return hasher.DigestHash(), written
+	}
+
+	empty := muhash.New().DigestHash()
+
+	t.Run("vote store", func(t *testing.T) {
+		hash, written := decode(t, relation("kwild_voting", "votes"), insert("a"))
+		assert.NotEqual(t, empty, hash, "the change is missing from the commit hash")
+		assert.Empty(t, written, "the change was written to the changeset")
+
+		other, _ := decode(t, relation("kwild_voting", "votes"), insert("b"))
+		assert.NotEqual(t, hash, other, "different rows, same commit hash")
+	})
+
+	t.Run("user schema", func(t *testing.T) {
+		hash, written := decode(t, relation("ds_x", "t"), insert("a"))
+		assert.NotEqual(t, empty, hash)
+		require.Len(t, written, 2)
+		assert.IsType(t, &Relation{}, written[0])
+		assert.IsType(t, &ChangesetEntry{}, written[1])
+	})
+
+	t.Run("other schema", func(t *testing.T) {
+		hash, written := decode(t, relation("kwild_internal", "kv"), insert("a"))
+		assert.Equal(t, empty, hash)
+		assert.Empty(t, written)
+	})
 }

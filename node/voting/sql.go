@@ -33,6 +33,10 @@ votes:
 processed:
   - id: uuid
 */
+
+// SchemaName is the postgres schema of the vote store.
+const SchemaName = votingSchemaName
+
 const (
 	votingSchemaName = `kwild_voting`
 

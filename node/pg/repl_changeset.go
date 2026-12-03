@@ -21,10 +21,20 @@ type changesetIoWriter struct {
 	metadata  *changesetMetadata   // reset at end of each commit, builds new list of relations for each db tx
 	oidToType map[uint32]*datatype // immutable map of OIDs to Kwil data types
 	csChan    chan<- any           // *Relation / *ChangesetEntry
+	// schemaFilter selects the schemas whose changes are written. The WAL
+	// decoder hashes more schemas than this (DBConfig.HashOnlySchemas). If
+	// nil, every change the decoder passes on is written.
+	schemaFilter func(string) bool
 }
 
 func (cs *changesetIoWriter) setChangesetWriter(ch chan<- any) {
 	cs.csChan = ch
+}
+
+// skip reports whether changes to the relation are not written: there is no
+// changeset being collected, or the relation's schema is only hashed.
+func (cs *changesetIoWriter) skip(relation *pglogrepl.RelationMessageV2) bool {
+	return cs.csChan == nil || (cs.schemaFilter != nil && !cs.schemaFilter(relation.Namespace))
 }
 
 // ChangeStreamer is a type that supports streaming with StreamElement.
@@ -486,7 +496,7 @@ func (c *changesetIoWriter) registerMetadata(relation *pglogrepl.RelationMessage
 }
 
 func (c *changesetIoWriter) WriteNewRelation(relation *pglogrepl.RelationMessageV2) error {
-	if c.csChan == nil {
+	if c.skip(relation) {
 		return nil
 	}
 
@@ -495,7 +505,7 @@ func (c *changesetIoWriter) WriteNewRelation(relation *pglogrepl.RelationMessage
 }
 
 func (c *changesetIoWriter) decodeInsert(insert *pglogrepl.InsertMessageV2, relation *pglogrepl.RelationMessageV2) error {
-	if c.csChan == nil {
+	if c.skip(relation) {
 		return nil
 	}
 
@@ -517,7 +527,7 @@ func (c *changesetIoWriter) decodeInsert(insert *pglogrepl.InsertMessageV2, rela
 }
 
 func (c *changesetIoWriter) decodeUpdate(update *pglogrepl.UpdateMessageV2, relation *pglogrepl.RelationMessageV2) error {
-	if c.csChan == nil {
+	if c.skip(relation) {
 		return nil
 	}
 
@@ -554,7 +564,7 @@ func (c *changesetIoWriter) decodeUpdate(update *pglogrepl.UpdateMessageV2, rela
 }
 
 func (c *changesetIoWriter) decodeDelete(delete *pglogrepl.DeleteMessageV2, relation *pglogrepl.RelationMessageV2) error {
-	if c.csChan == nil {
+	if c.skip(relation) {
 		return nil
 	}
 

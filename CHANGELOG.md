@@ -48,6 +48,24 @@ version 0.10.1). Upstream history before that point isn't listed here.
   app hashes. A node replaying blocks from before the upgrade fails such a
   transaction if one was executed then, gets a different app hash and halts;
   start new nodes from a snapshot taken after the upgrade.
+- The app hash covers the vote store (`kwild_voting`): the resolutions, votes,
+  voters and processed resolution IDs that block execution writes. Its row
+  changes go into the changeset hash with those of the user namespaces. The
+  changesets that a network migration copies still carry the user namespaces
+  only. Before, these writes were left out of the app hash, so a node whose
+  vote store had diverged (a local fault, a bad snapshot) agreed on the app
+  hash until the difference reached hashed state, for example when a
+  resolution was approved on one node and not on another. A resolution that
+  expired unnoticed never surfaced it. Now the first block that writes the
+  diverging rows gets a different app hash. (#78, IDOS-25)
+
+  This changes the app hash of every block that writes to the vote store, with
+  no activation height: a validator vote or vote body, a validator join, leave
+  or removal, a resolution that is approved or expires. Upgrade all validators
+  at the same height; mixed versions disagree on the first such block. A node
+  replaying blocks from before the upgrade (block sync from genesis, for
+  example) gets a different app hash on the first such block and halts; start
+  new nodes from a snapshot taken after the upgrade.
 - Blocks and validator votes are bound to the chain ID (#79, IDOS-7). The
   block hash didn't cover the chain, and a vote signed only the block ID and
   app hash. On two networks with the same validator keys and state, such as a
@@ -358,6 +376,34 @@ version 0.10.1). Upstream history before that point isn't listed here.
   out to all validators together. A node replaying blocks from before the
   upgrade gets a different app hash if such a request ran then; start new
   nodes from a snapshot taken after the upgrade.
+- A foreign key to a table in another namespace needs `SELECT` and `ALTER` on
+  that namespace (#77, IDOS-41). `CREATE TABLE` and `ALTER TABLE ... ADD FOREIGN
+  KEY` checked only `CREATE` or `ALTER` on the namespace of the statement, so
+  a role with that could reference any table, for example `main.users`,
+  without any privilege on it, and then:
+  - see whether a key exists in the referenced table, by inserting it into its
+    own table, which revoking `SELECT` was meant to prevent;
+  - keep the referenced rows from being deleted or getting a new key (with
+    the default `NO ACTION`), and the table from being dropped without
+    `CASCADE`, in a namespace it can't write to.
+
+  Postgres has a `REFERENCES` privilege for this. Kwil has none, and adding one
+  changes the `kwild_engine.privilege_type` enum, so a reference needs what
+  reading and changing the referenced namespace need. That namespace must also
+  be one that can be changed, for the owner too: a reference to `info`, to an
+  extension namespace (unless the extension itself creates it) or to a Postgres
+  schema that isn't a namespace (such as `kwild_engine`) fails, the way
+  `ALTER` on it does. A reference within the statement namespace still needs
+  only `CREATE` or `ALTER` on it, and `CREATE TABLE IF NOT EXISTS` on a table
+  that exists is still a no-op.
+
+  This changes block execution (minor version bump), only for such DDL. On
+  idOS none could run: raw statements are admitted from the database owner
+  only (#38), actions can't hold DDL, no role but the owner has `CREATE` or
+  `ALTER`, and idos-schema declares no foreign key to another namespace. There
+  is no activation height. Roll it out to all validators together. A node
+  replaying blocks from before the upgrade gets a different app hash if such a
+  statement ran then; start new nodes from a snapshot taken after the upgrade.
 
 ## 0.12.4 - 2026-11-27
 

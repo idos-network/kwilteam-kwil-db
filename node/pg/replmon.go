@@ -59,8 +59,9 @@ type replMon struct {
 // newReplMon creates a new connection and logical replication data monitor, and
 // immediately starts receiving messages from the host. A consumer should
 // request a commit ID promise using the recvID method prior to committing a
-// transaction.
-func newReplMon(ctx context.Context, host, port, user, pass, dbName string, schemaFilter func(string) bool,
+// transaction. hashFilter selects the schemas whose changes go into the commit
+// ID, changesetFilter the ones among them that are written to changesets.
+func newReplMon(ctx context.Context, host, port, user, pass, dbName string, hashFilter, changesetFilter func(string) bool,
 	oidToTypes map[uint32]*datatype) (*replMon, error) {
 	conn, err := replConn(ctx, host, port, user, pass, dbName)
 	if err != nil {
@@ -73,12 +74,13 @@ func newReplMon(ctx context.Context, host, port, user, pass, dbName string, sche
 		metadata: &changesetMetadata{
 			relationIdx: map[[2]string]int{},
 		},
-		oidToType: oidToTypes,
+		oidToType:    oidToTypes,
+		schemaFilter: changesetFilter,
 		// writer is nil, set in caller prior to preparing txns, ignored if left nil
 	}
 
 	var slotName = publicationName + random.String(8) // arbitrary, so just avoid collisions
-	commitChan, errChan, quit, err := startRepl(ctx, conn, publicationName, slotName, schemaFilter, cs)
+	commitChan, errChan, quit, err := startRepl(ctx, conn, publicationName, slotName, hashFilter, cs)
 	if err != nil {
 		conn.Close(context.Background())
 		return nil, err

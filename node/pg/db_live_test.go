@@ -1890,3 +1890,87 @@ func Test_DeleteMe(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+// TestHashOnlySchemas checks that a write to a schema in
+// DBConfig.HashOnlySchemas changes the commit ID of its transaction but isn't
+// in the changeset, and that a user schema still goes into both (IDOS-25).
+func TestHashOnlySchemas(t *testing.T) {
+	ctx := context.Background()
+
+	hcfg := *cfg
+	hcfg.HashOnlySchemas = []string{"hash_only_test"}
+	db, err := NewDB(ctx, &hcfg)
+	require.NoError(t, err)
+	defer db.Close()
+
+	cleanup := func() {
+		db.AutoCommit(true)
+		defer db.AutoCommit(false)
+		for _, schema := range []string{"hash_only_test", "ds_hash_test"} {
+			_, err := db.Execute(ctx, "drop schema if exists "+schema+" cascade", QueryModeExec)
+			require.NoError(t, err)
+		}
+	}
+	cleanup()
+	defer cleanup()
+
+	// precommit runs the statements in a prepared transaction, commits it,
+	// and returns its commit ID and what was written to its changeset.
+	precommit := func(stmts ...string) ([]byte, []any) {
+		tx, err := db.BeginPreparedTx(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(ctx)
+
+		for _, stmt := range stmts {
+			_, err = tx.Execute(ctx, stmt, QueryModeExec)
+			require.NoError(t, err)
+		}
+
+		changes := make(chan any, 1)
+		var written []any
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for c := range changes {
+				written = append(written, c)
+			}
+		}()
+
+		id, err := tx.Precommit(ctx, changes)
+		require.NoError(t, err)
+		<-done
+		require.NoError(t, tx.Commit(ctx))
+		return id, written
+	}
+
+	emptyID, _ := precommit(
+		"create schema hash_only_test",
+		"create table hash_only_test.t (id int8 primary key)",
+		"create schema ds_hash_test",
+		"create table ds_hash_test.t (id int8 primary key)",
+	) // DDL isn't in the WAL stream
+
+	id1, written := precommit("insert into hash_only_test.t values (1)")
+	require.NotEqual(t, emptyID, id1, "the write is missing from the commit ID")
+	require.Empty(t, written, "the write is in the changeset")
+
+	id2, written := precommit("update hash_only_test.t set id = 2")
+	require.NotEqual(t, emptyID, id2)
+	require.NotEqual(t, id1, id2)
+	require.Empty(t, written)
+
+	id3, written := precommit("delete from hash_only_test.t")
+	require.NotEqual(t, emptyID, id3)
+	require.Empty(t, written)
+
+	// A user schema in the same transaction is still written, alone.
+	_, written = precommit(
+		"insert into hash_only_test.t values (3)",
+		"insert into ds_hash_test.t values (3)",
+	)
+	require.Len(t, written, 2) // the relation, then the row
+	rel, ok := written[0].(*Relation)
+	require.True(t, ok)
+	require.Equal(t, "ds_hash_test", rel.Schema)
+	require.IsType(t, &ChangesetEntry{}, written[1])
+}
