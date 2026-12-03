@@ -20,6 +20,7 @@ import (
 	evmsync "github.com/trufnetwork/kwil-db/node/exts/evm-sync"
 	"github.com/trufnetwork/kwil-db/node/exts/evm-sync/chains"
 	"github.com/trufnetwork/kwil-db/node/pg"
+	"github.com/trufnetwork/kwil-db/node/types/sql"
 )
 
 // A network may revoke SELECT on kwil_erc20_meta from the default role to close
@@ -38,15 +39,50 @@ func revokeDefaultSelectOnERC20Meta(t *testing.T, ctx context.Context, app *comm
 	// The grant goes through the same engine: a second interpreter would
 	// initialize the erc20 extension singleton again.
 	t.Cleanup(func() {
-		tx, err := db.BeginTx(ctx)
-		require.NoError(t, err)
-		defer tx.Rollback(ctx)
+		tx, end := beginSetupTx(t, ctx, db)
+		defer end.rollbackIfOpen()
 
-		err = app.Engine.ExecuteWithoutEngineCtx(ctx, tx,
+		err := app.Engine.ExecuteWithoutEngineCtx(ctx, tx,
 			"GRANT IF NOT GRANTED SELECT ON kwil_erc20_meta TO default", nil, nil)
 		require.NoError(t, err)
-		require.NoError(t, tx.Commit(ctx))
+		end.commit()
 	})
+}
+
+// setupTxEnd ends a setup transaction on the shared test database exactly
+// once. Both Commit and Rollback release the database's single writer, and a
+// rollback after a commit would act on whatever writer transaction is open by
+// then.
+type setupTxEnd struct {
+	t     *testing.T
+	ctx   context.Context
+	tx    sql.Tx
+	ended bool
+}
+
+// beginSetupTx begins a writer transaction for test setup. Defer
+// rollbackIfOpen right away: if setup stops before commit, the writer is freed
+// for cleanupTestData and for the tests after this one.
+func beginSetupTx(t *testing.T, ctx context.Context, db *pg.DB) (sql.Tx, *setupTxEnd) {
+	t.Helper()
+	tx, err := db.BeginTx(ctx)
+	require.NoError(t, err)
+	return tx, &setupTxEnd{t: t, ctx: ctx, tx: tx}
+}
+
+func (e *setupTxEnd) rollbackIfOpen() {
+	if !e.ended {
+		e.ended = true
+		_ = e.tx.Rollback(e.ctx)
+	}
+}
+
+// commit commits the transaction. Commit releases the writer even when it
+// fails, so the transaction counts as ended either way.
+func (e *setupTxEnd) commit() {
+	e.t.Helper()
+	e.ended = true
+	require.NoError(e.t, e.tx.Commit(e.ctx))
 }
 
 func TestGetWithdrawalProof_DefaultRoleWithoutSelect(t *testing.T) {
@@ -57,8 +93,8 @@ func TestGetWithdrawalProof_DefaultRoleWithoutSelect(t *testing.T) {
 	db := getTestDB(t)
 	defer cleanupTestData(t, db)
 
-	tx, err := db.BeginTx(ctx)
-	require.NoError(t, err)
+	tx, end := beginSetupTx(t, ctx, db)
+	defer end.rollbackIfOpen()
 
 	engine, err := interpreter.NewInterpreter(ctx, tx, &common.Service{Logger: log.New()}, nil, nil, nil)
 	require.NoError(t, err)
@@ -67,7 +103,7 @@ func TestGetWithdrawalProof_DefaultRoleWithoutSelect(t *testing.T) {
 
 	epochID, recipients, amounts, _, _ := setupTestEpochData(t, ctx, app, "default-role-no-select")
 	revokeDefaultSelectOnERC20Meta(t, ctx, app, db)
-	require.NoError(t, tx.Commit(ctx))
+	end.commit()
 
 	svc := setupTestService(t, db, engine)
 
@@ -108,8 +144,8 @@ func TestListenerSyncStatus_EscrowAddress_DefaultRoleWithoutSelect(t *testing.T)
 	db := getTestDB(t)
 	defer cleanupTestData(t, db)
 
-	tx, err := db.BeginTx(ctx)
-	require.NoError(t, err)
+	tx, end := beginSetupTx(t, ctx, db)
+	defer end.rollbackIfOpen()
 
 	engine, err := interpreter.NewInterpreter(ctx, tx, &common.Service{Logger: log.New()}, nil, nil, nil)
 	require.NoError(t, err)
@@ -120,7 +156,7 @@ func TestListenerSyncStatus_EscrowAddress_DefaultRoleWithoutSelect(t *testing.T)
 	setupTestEpochData(t, ctx, app, suffix)
 	instanceID := types.NewUUIDV5([]byte("test-instance-" + suffix)) // as in setupTestEpochData
 	revokeDefaultSelectOnERC20Meta(t, ctx, app, db)
-	require.NoError(t, tx.Commit(ctx))
+	end.commit()
 
 	topic := erc20TransferListenerPrefix + instanceID.String()
 	err = evmsync.EventSyncer.RegisterNewListener(evmsync.EVMEventListenerConfig{
