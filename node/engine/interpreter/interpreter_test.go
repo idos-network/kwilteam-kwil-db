@@ -3635,6 +3635,102 @@ func Test_NamespaceDropsCache(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// readOnlyDB makes the interpreter run on db as it does for an RPC call.
+type readOnlyDB struct {
+	sql.DB
+}
+
+func (readOnlyDB) AccessMode() sql.AccessMode { return sql.ReadOnly }
+
+func (d readOnlyDB) QueryScanFn(ctx context.Context, stmt string, scans []any, fn func() error, args ...any) error {
+	return d.DB.(sql.QueryScanner).QueryScanFn(ctx, stmt, scans, fn, args...)
+}
+
+// The generated SQL casts each variable to its type ($v becomes $2::NUMERIC(6,2)).
+// The statement cache must not reuse that SQL for a variable of another type:
+// not when two actions run the same statement text, and not when an action is
+// replaced with new parameter types and no table DDL in between (IDOS-1). The
+// explicit casts let the planner accept both precisions, so only the stale
+// variable cast would round 1.2345 to 1.23.
+func Test_StatementCacheVariableTypes(t *testing.T) {
+	db := newTestDB(t, nil, nil)
+
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx) // always rollback
+
+	interp := newTestInterp(t, tx, []string{
+		`CREATE TABLE nums (id INT PRIMARY KEY, v NUMERIC(10,4));`,
+		`CREATE ACTION put_low($id INT, $v NUMERIC(6,2)) public { INSERT INTO nums (id, v) VALUES ($id, $v::NUMERIC(10,4)); }`,
+		`CREATE ACTION put_high($id INT, $v NUMERIC(10,4)) public { INSERT INTO nums (id, v) VALUES ($id, $v::NUMERIC(10,4)); }`,
+		`CREATE ACTION put($id INT, $v NUMERIC(6,2)) public { INSERT INTO nums (v, id) VALUES ($v::NUMERIC(10,4), $id); }`,
+	}, false)
+
+	call := func(action string, id int64, v *types.Decimal) {
+		_, err := interp.Call(newEngineCtx(defaultCaller), tx, "", action, []any{id, v}, nil)
+		require.NoError(t, err)
+	}
+	stored := func(id int64) string {
+		var got string
+		err := interp.Execute(newEngineCtx(defaultCaller), tx, `SELECT v FROM nums WHERE id = $id`, map[string]any{"id": id}, func(r *common.Row) error {
+			got = r.Values[0].(*types.Decimal).String()
+			return nil
+		})
+		require.NoError(t, err)
+		return got
+	}
+
+	// two actions, same statement text
+	call("put_low", 1, mustExplicitDecimal("1.23", 6, 2))
+	call("put_high", 2, mustExplicitDecimal("1.2345", 10, 4))
+	assert.Equal(t, "1.2300", stored(1))
+	assert.Equal(t, "1.2345", stored(2))
+
+	// one action, replaced with a wider parameter type
+	call("put", 3, mustExplicitDecimal("1.23", 6, 2))
+	err = interp.Execute(newEngineCtx(defaultCaller), tx,
+		`CREATE OR REPLACE ACTION put($id INT, $v NUMERIC(10,4)) public { INSERT INTO nums (v, id) VALUES ($v::NUMERIC(10,4), $id); }`, nil, nil)
+	require.NoError(t, err)
+	call("put", 4, mustExplicitDecimal("1.2345", 10, 4))
+	assert.Equal(t, "1.2300", stored(3))
+	assert.Equal(t, "1.2345", stored(4))
+}
+
+// Statements run in a transaction get default ordering (ORDER BY every result
+// column) so that every node sees rows in the same order. A read-only call that
+// prepares a statement first must not leave a cached plan without that ordering
+// for transactions to reuse (found with IDOS-1).
+func Test_StatementCacheDefaultOrdering(t *testing.T) {
+	db := newTestDB(t, nil, nil)
+
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx) // always rollback
+
+	interp := newTestInterp(t, tx, []string{
+		`CREATE TABLE ord (id INT PRIMARY KEY);`,
+		// heap order 3, 1, 2: a scan without ORDER BY returns them so
+		`INSERT INTO ord (id) VALUES (3), (1), (2);`,
+		`CREATE ACTION list_ord() public view returns table(id INT) { return SELECT id FROM ord; }`,
+	}, false)
+
+	list := func(conn sql.DB) []int64 {
+		var ids []int64
+		_, err := interp.Call(newEngineCtx(defaultCaller), conn, "", "list_ord", nil, func(r *common.Row) error {
+			ids = append(ids, r.Values[0].(int64))
+			return nil
+		})
+		require.NoError(t, err)
+		return ids
+	}
+
+	// the read-only call is first, so it prepares and caches the statement
+	list(readOnlyDB{tx})
+	require.Equal(t, []int64{1, 2, 3}, list(tx))
+}
+
 // There is a bug where an in-line select (a select used within an action that is not a standalone statement,
 // but rather part of a larger statement) does not work if the SELECT privileges are revoked. This is unexpected,
 // since privileges should not apply within actions.

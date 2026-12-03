@@ -662,7 +662,7 @@ func (svc *Service) AuthenticatedQuery(ctx context.Context, req *userjson.Authen
 
 	txCtx, jsonRPCErr := svc.txCtx(ctxExec, req.Sender, req.AuthType)
 	if jsonRPCErr != nil {
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to create tx context: "+jsonRPCErr.Error(), nil)
+		return nil, jsonRPCErr
 	}
 
 	if jsonRPCErr := svc.authenticateRequired(req.SignatureData, req.Challenge, req.Sender, req.AuthType, sigText, authExt.VerifyContext{
@@ -1026,10 +1026,22 @@ func (svc *Service) TxQuery(ctx context.Context, req *userjson.TxQueryRequest) (
 	return txResult, nil
 }
 
+// migrationDataError maps a migrator error to a JSON-RPC error. A request the
+// node cannot serve (no active migration, a height or index out of range, a
+// height not recorded yet) is a client error and keeps the migrator's message.
+// Anything else is a node fault: it is logged, and the client gets msg only.
+func (svc *Service) migrationDataError(err error, msg string, logArgs ...any) *jsonrpc.Error {
+	if errors.Is(err, migrations.ErrNoActiveMigration) || errors.Is(err, migrations.ErrDataUnavailable) {
+		return jsonrpc.NewError(jsonrpc.ErrorInvalidParams, err.Error(), nil)
+	}
+	svc.log.Error(msg, append(logArgs, "error", err)...)
+	return jsonrpc.NewError(jsonrpc.ErrorInternal, msg, nil)
+}
+
 func (svc *Service) LoadChangeset(ctx context.Context, req *userjson.ChangesetRequest) (*userjson.ChangesetsResponse, *jsonrpc.Error) {
 	bts, err := svc.migrator.GetChangeset(req.Height, req.Index)
 	if err != nil {
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to load changesets", nil)
+		return nil, svc.migrationDataError(err, "failed to load changesets", "height", req.Height, "index", req.Index)
 	}
 
 	return &userjson.ChangesetsResponse{
@@ -1040,7 +1052,7 @@ func (svc *Service) LoadChangeset(ctx context.Context, req *userjson.ChangesetRe
 func (svc *Service) LoadChangesetMetadata(ctx context.Context, req *userjson.ChangesetMetadataRequest) (*userjson.ChangesetMetadataResponse, *jsonrpc.Error) {
 	metadata, err := svc.migrator.GetChangesetMetadata(req.Height)
 	if err != nil {
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to load changeset metadata", nil)
+		return nil, svc.migrationDataError(err, "failed to load changeset metadata", "height", req.Height)
 	}
 
 	return &userjson.ChangesetMetadataResponse{
@@ -1064,7 +1076,7 @@ func (svc *Service) MigrationMetadata(ctx context.Context, req *userjson.Migrati
 func (svc *Service) MigrationGenesisChunk(ctx context.Context, req *userjson.MigrationSnapshotChunkRequest) (*userjson.MigrationSnapshotChunkResponse, *jsonrpc.Error) {
 	bts, err := svc.migrator.GetGenesisSnapshotChunk(req.ChunkIndex)
 	if err != nil {
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to load genesis chunk", nil)
+		return nil, svc.migrationDataError(err, "failed to load genesis chunk", "chunk", req.ChunkIndex)
 	}
 
 	return &userjson.MigrationSnapshotChunkResponse{
@@ -1238,10 +1250,29 @@ func (svc *Service) ListenerSyncStatus(ctx context.Context, _ *userjson.Listener
 	}
 	// Enrich erc20-bridge listeners with escrow_address from kwil_erc20_meta.reward_instances.
 	if err := svc.enrichListenerSyncStatusEscrow(ctx, entries); err != nil {
-		svc.log.Debug("listener sync status: could not enrich escrow addresses", "error", err)
+		svc.log.Warn("listener sync status: could not enrich escrow addresses", "error", err)
 		// non-fatal: return entries without escrow_address
 	}
 	return &userjson.ListenerSyncStatusResponse{Listeners: entries}, nil
+}
+
+// extensionReadCtx returns the engine context for the fixed SQL that RPC
+// handlers run against extension tables (kwil_erc20_meta) on a read-only
+// transaction. It overrides authorization like the extensions' own reads do: a
+// network may revoke SELECT on those namespaces from the default role to close
+// ad-hoc reads through user.query, and that must not break these handlers. Never
+// use it for SQL or parameters that decide which tables are read on the client's
+// behalf.
+func extensionReadCtx(ctx context.Context) *common.EngineContext {
+	return &common.EngineContext{
+		TxContext: &common.TxContext{
+			Ctx: ctx,
+			BlockContext: &common.BlockContext{
+				Height: -1, // cannot know the height for read-only queries
+			},
+		},
+		OverrideAuthz: true,
+	}
 }
 
 // enrichListenerSyncStatusEscrow sets EscrowAddress on entries whose topic is an
@@ -1297,8 +1328,7 @@ func (svc *Service) enrichListenerSyncStatusEscrow(ctx context.Context, entries 
 		erc20  []byte
 	}
 	metaByID := make(map[types.UUID]rewardInstanceMeta, len(ids))
-	engineCtx := &common.EngineContext{TxContext: &common.TxContext{Ctx: ctx}}
-	err = svc.engine.Execute(engineCtx, readTx, query, params, func(row *common.Row) error {
+	err = svc.engine.Execute(extensionReadCtx(ctx), readTx, query, params, func(row *common.Row) error {
 		if len(row.Values) != 3 {
 			return fmt.Errorf("expected 3 columns, got %d", len(row.Values))
 		}
@@ -1353,18 +1383,10 @@ func (svc *Service) GetWithdrawalProof(ctx context.Context, req *userjson.Withdr
 	readTx := svc.db.BeginDelayedReadTx()
 	defer readTx.Rollback(ctx)
 
-	// Create engine context (similar to Query method)
 	ctxExec, cancel := context.WithTimeout(ctx, svc.readTxTimeout)
 	defer cancel()
 
-	engineCtx := &common.EngineContext{
-		TxContext: &common.TxContext{
-			Ctx: ctxExec,
-			BlockContext: &common.BlockContext{
-				Height: -1, // cannot know the height for read-only queries
-			},
-		},
-	}
+	engineCtx := extensionReadCtx(ctxExec)
 
 	// Query epoch information
 	type EpochInfo struct {
@@ -1474,8 +1496,8 @@ func (svc *Service) GetWithdrawalProof(ctx context.Context, req *userjson.Withdr
 	})
 
 	if err != nil {
-		svc.log.Error("failed to query epoch", "error", err)
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to query epoch: "+err.Error(), nil)
+		svc.log.Error("failed to query epoch", "epoch_id", epochID.String(), "error", err)
+		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to query epoch", nil)
 	}
 
 	if epoch == nil {
@@ -1540,8 +1562,8 @@ func (svc *Service) GetWithdrawalProof(ctx context.Context, req *userjson.Withdr
 	})
 
 	if err != nil {
-		svc.log.Error("failed to query epoch rewards", "error", err)
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to query rewards: "+err.Error(), nil)
+		svc.log.Error("failed to query epoch rewards", "epoch_id", epochID.String(), "error", err)
+		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to query rewards", nil)
 	}
 
 	if len(rewards) == 0 {
@@ -1576,7 +1598,7 @@ func (svc *Service) GetWithdrawalProof(ctx context.Context, req *userjson.Withdr
 
 	// Validate block hash length before copy
 	if len(epoch.BlockHash) != 32 {
-		svc.log.Error("invalid block hash length", "length", len(epoch.BlockHash))
+		svc.log.Error("invalid block hash length", "epoch_id", epochID.String(), "length", len(epoch.BlockHash))
 		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "invalid epoch block hash", nil)
 	}
 
@@ -1585,21 +1607,21 @@ func (svc *Service) GetWithdrawalProof(ctx context.Context, req *userjson.Withdr
 
 	jsonTree, root, err := bridgeUtils.GenRewardMerkleTree(users, amounts, escrowAddr, blockHash)
 	if err != nil {
-		svc.log.Error("failed to generate merkle tree", "error", err)
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to generate proof: "+err.Error(), nil)
+		svc.log.Error("failed to generate merkle tree", "epoch_id", epochID.String(), "error", err)
+		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to generate proof", nil)
 	}
 
 	// Verify root matches
 	if !bytes.Equal(root, epoch.RewardRoot) {
-		svc.log.Error("merkle root mismatch", "computed", fmt.Sprintf("%x", root), "stored", fmt.Sprintf("%x", epoch.RewardRoot))
+		svc.log.Error("merkle root mismatch", "epoch_id", epochID.String(), "computed", fmt.Sprintf("%x", root), "stored", fmt.Sprintf("%x", epoch.RewardRoot))
 		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "merkle root mismatch", nil)
 	}
 
 	// Get proof for recipient using bridge utils
 	mtRoot, proofs, _, bh, _, err := bridgeUtils.GetMTreeProof(jsonTree, req.Recipient)
 	if err != nil {
-		svc.log.Error("failed to get merkle proof", "error", err)
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to get proof: "+err.Error(), nil)
+		svc.log.Error("failed to get merkle proof", "epoch_id", epochID.String(), "error", err)
+		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to get proof", nil)
 	}
 
 	// Convert proofs to hex strings
@@ -1647,8 +1669,8 @@ func (svc *Service) GetWithdrawalProof(ctx context.Context, req *userjson.Withdr
 	})
 
 	if err != nil {
-		svc.log.Error("failed to query votes", "error", err)
-		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to query signatures: "+err.Error(), nil)
+		svc.log.Error("failed to query votes", "epoch_id", epochID.String(), "error", err)
+		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "failed to query signatures", nil)
 	}
 
 	// Parse signatures into v/r/s format
@@ -1673,6 +1695,7 @@ func (svc *Service) GetWithdrawalProof(ctx context.Context, req *userjson.Withdr
 	}
 
 	if len(validatorSigs) == 0 {
+		svc.log.Error("no valid signatures for confirmed epoch", "epoch_id", epochID.String(), "votes", len(votes))
 		return nil, jsonrpc.NewError(jsonrpc.ErrorInternal, "no valid signatures found", nil)
 	}
 

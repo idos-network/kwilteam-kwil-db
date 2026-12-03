@@ -17,6 +17,13 @@ func (ce *ConsensusEngine) validateBlock(blk *ktypes.Block) error {
 		return fmt.Errorf("block version mismatch, expected %d, got %d", ktypes.BlockVersion, blk.Header.Version)
 	}
 
+	// The leader's signature and the votes cover the chain ID through the block
+	// hash, so a block of another chain could carry valid ones if that chain
+	// shares validator keys and state with this one (IDOS-7).
+	if blk.Header.ChainID != ce.chainID {
+		return fmt.Errorf("block is for chain %q, not %q", blk.Header.ChainID, ce.chainID)
+	}
+
 	if ce.state.lc.height+1 != blk.Header.Height {
 		return fmt.Errorf("block proposal for height %d does not follow %d", blk.Header.Height, ce.state.lc.height)
 	}

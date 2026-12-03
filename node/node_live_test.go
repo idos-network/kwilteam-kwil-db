@@ -121,6 +121,7 @@ func TestSingleNodeMocknet(t *testing.T) {
 	require.NoError(t, err)
 
 	ceCfg1 := &consensus.Config{
+		ChainID:    genCfg.ChainID,
 		PrivateKey: privKeys[0],
 		// ValidatorSet:          valSet,
 		Leader:                privKeys[0].Public(),
@@ -296,6 +297,7 @@ func runDualNodeMocknetTest(t *testing.T, keyType crypto.KeyType) {
 	require.NoError(t, err)
 
 	ceCfg1 := &consensus.Config{
+		ChainID:    genCfg.ChainID,
 		PrivateKey: privKeys[0],
 		// ValidatorSet:          valSet,
 		Leader:                privKeys[0].Public(),
@@ -369,6 +371,7 @@ func runDualNodeMocknetTest(t *testing.T, keyType crypto.KeyType) {
 	require.NoError(t, err)
 
 	ceCfg2 := &consensus.Config{
+		ChainID:    genCfg.ChainID,
 		PrivateKey: privKeys[1],
 		// ValidatorSet:          valSet,
 		Leader:                privKeys[0].Public(),

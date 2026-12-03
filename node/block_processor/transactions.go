@@ -484,10 +484,14 @@ func (bp *BlockProcessor) PrepareValidatorVoteIDTx(ctx context.Context, db sql.D
 	return tx, ids, nil
 }
 
-// checkTxChainID rejects a tx signed for another chain. An empty chain ID is
-// allowed: the tx was signed without one.
+// checkTxChainID rejects a tx that is not signed for this chain. An empty chain
+// ID is rejected too: such a signature binds no chain, so the same tx would be
+// valid on every chain (IDOS-114).
 func checkTxChainID(tx *types.Transaction, chainID string) error {
-	if tx.Body.ChainID != "" && tx.Body.ChainID != chainID {
+	if tx.Body.ChainID == "" {
+		return fmt.Errorf("%w: transaction has no chain ID", types.ErrWrongChain)
+	}
+	if tx.Body.ChainID != chainID {
 		return fmt.Errorf("%w: %s", types.ErrWrongChain, tx.Body.ChainID)
 	}
 	return nil

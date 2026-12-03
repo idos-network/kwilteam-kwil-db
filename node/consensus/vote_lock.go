@@ -38,7 +38,9 @@ var errVoteLocked = errors.New("already voted for a different block at this heig
 //   - a leader replacement this node applies at that height (the operator ran
 //     `kwild validators replace-leader`), for a block the replaced leader
 //     proposed. This release is in memory only (see releaseProposer);
-//   - an operator deleting the file while the node is stopped.
+//   - an operator deleting the file while the node is stopped;
+//   - reading a record for a block of another header version: this node
+//     rejects such a block, so it can't be committed here (IDOS-7).
 //
 // A Reset message from the leader does not release it, since the leader alone
 // could then undo every vote.
@@ -58,9 +60,12 @@ type voteLock struct {
 }
 
 type voteLockRecord struct {
-	Height    int64      `json:"height"`
-	PrevHash  types.Hash `json:"prev_hash"`
-	BlockHash types.Hash `json:"block_hash"`
+	// BlockVersion is the header version of the block. Records written before
+	// header version 1 have none, so 0.
+	BlockVersion uint16     `json:"block_version"`
+	Height       int64      `json:"height"`
+	PrevHash     types.Hash `json:"prev_hash"`
+	BlockHash    types.Hash `json:"block_hash"`
 	// Proposer is the public key of the leader that proposed the block.
 	Proposer types.HexBytes `json:"proposer"`
 	// Block is the encoded block if this node proposed it, else empty.
@@ -86,6 +91,13 @@ func loadVoteLock(path string) (*voteLock, error) {
 	rec := new(voteLockRecord)
 	if err := json.Unmarshal(data, rec); err != nil {
 		return nil, fmt.Errorf("decode vote lock %s: %w", path, err)
+	}
+	// After an upgrade that changes the block version, a vote cast before it
+	// is for a block that no node accepts any more. It must not keep this node
+	// from voting for the block the leader proposes instead. The next vote
+	// overwrites the file.
+	if rec.BlockVersion != ktypes.BlockVersion {
+		return vl, nil
 	}
 	vl.cur = rec
 	return vl, nil
@@ -133,10 +145,11 @@ func (vl *voteLock) vote(height int64, prevHash, blkHash types.Hash, proposer cr
 		return nil // already recorded, maybe with the block
 	}
 	return vl.storeLocked(&voteLockRecord{
-		Height:    height,
-		PrevHash:  prevHash,
-		BlockHash: blkHash,
-		Proposer:  proposer.Bytes(),
+		BlockVersion: ktypes.BlockVersion, // validateBlock accepts no other
+		Height:       height,
+		PrevHash:     prevHash,
+		BlockHash:    blkHash,
+		Proposer:     proposer.Bytes(),
 	})
 }
 
@@ -153,11 +166,12 @@ func (vl *voteLock) propose(blk *ktypes.Block, self crypto.PublicKey) error {
 		return nil
 	}
 	return vl.storeLocked(&voteLockRecord{
-		Height:    blk.Header.Height,
-		PrevHash:  blk.Header.PrevHash,
-		BlockHash: hash,
-		Proposer:  self.Bytes(),
-		Block:     ktypes.EncodeBlock(blk),
+		BlockVersion: blk.Header.Version,
+		Height:       blk.Header.Height,
+		PrevHash:     blk.Header.PrevHash,
+		BlockHash:    hash,
+		Proposer:     self.Bytes(),
+		Block:        ktypes.EncodeBlock(blk),
 	})
 }
 

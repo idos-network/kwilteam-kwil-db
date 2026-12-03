@@ -68,6 +68,7 @@ func expiringTx(sender string, expiresAt time.Time) *ktypes.Transaction {
 			Payload:     []byte(`x`),
 			Fee:         big.NewInt(0),
 			Nonce:       1,
+			ChainID:     "test",
 		},
 		Sender:        edPubKey([]byte(sender)),
 		Serialization: ktypes.DefaultSignedMsgSerType,
@@ -153,7 +154,7 @@ func TestExecuteBlockFailsContextAuthTxInsteadOfBlock(t *testing.T) {
 	stamp := time.Unix(1_000_000, 0)
 	expired := expiringTx("expired", stamp)
 	valid := expiringTx("valid", stamp.Add(time.Second))
-	blk := ktypes.NewBlock(1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, stamp, []*ktypes.Transaction{expired, valid})
+	blk := ktypes.NewBlock("test", 1, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, stamp, []*ktypes.Transaction{expired, valid})
 
 	_, otherKey := genNodeKeyAndSigner(t)
 	res, err := bp.ExecuteBlock(context.Background(), &ktypes.BlockExecRequest{

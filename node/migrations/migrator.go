@@ -6,6 +6,7 @@ import (
 	"encoding"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/node/accounts"
 	"github.com/trufnetwork/kwil-db/node/pg"
+	"github.com/trufnetwork/kwil-db/node/snapshotter"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 	"github.com/trufnetwork/kwil-db/node/versioning"
 	"github.com/trufnetwork/kwil-db/node/voting"
@@ -25,6 +27,12 @@ import (
 
 var (
 	ErrNoActiveMigration = fmt.Errorf("no active migration")
+
+	// ErrDataUnavailable is returned for a changeset or genesis snapshot chunk
+	// that this node cannot serve: a height outside the migration, a height the
+	// node has not recorded yet, or an index out of range. It is a property of
+	// the request, not a node fault. Read failures return other errors.
+	ErrDataUnavailable = errors.New("migration data unavailable")
 
 	// Schemas to include in the network migration snapshot.
 	networkMigrationSchemas = []string{
@@ -353,7 +361,23 @@ func (m *Migrator) GetGenesisSnapshotChunk(chunkIdx uint32) ([]byte, error) {
 		return nil, ErrNoActiveMigration
 	}
 
-	return m.snapshotter.LoadSnapshotChunk(uint64(m.activeMigration.StartHeight), 0, chunkIdx)
+	height := uint64(m.activeMigration.StartHeight)
+	var snapshot *snapshotter.Snapshot
+	for _, s := range m.snapshotter.ListSnapshots() {
+		if s.Height == height {
+			snapshot = s
+			break
+		}
+	}
+	if snapshot == nil {
+		return nil, fmt.Errorf("%w: the genesis snapshot at height %d has not been created yet", ErrDataUnavailable, height)
+	}
+	if chunkIdx >= snapshot.ChunkCount {
+		return nil, fmt.Errorf("%w: genesis snapshot chunk %d is out of range (the snapshot has %d chunks)",
+			ErrDataUnavailable, chunkIdx, snapshot.ChunkCount)
+	}
+
+	return m.snapshotter.LoadSnapshotChunk(height, 0, chunkIdx)
 }
 
 // GetChangesetMetadata gets the metadata for the changeset at the given height.
@@ -365,13 +389,16 @@ func (m *Migrator) GetChangesetMetadata(height int64) (*ChangesetMetadata, error
 		return nil, ErrNoActiveMigration
 	}
 	if height < m.activeMigration.StartHeight {
-		return nil, fmt.Errorf("requested changeset height is before the start of the migration")
+		return nil, fmt.Errorf("%w: requested changeset height %d is before the start of the migration (%d)",
+			ErrDataUnavailable, height, m.activeMigration.StartHeight)
 	}
 	if height > m.activeMigration.EndHeight {
-		return nil, fmt.Errorf("requested changeset height is after the end of the migration")
+		return nil, fmt.Errorf("%w: requested changeset height %d is after the end of the migration (%d)",
+			ErrDataUnavailable, height, m.activeMigration.EndHeight)
 	}
 	if height > m.lastChangeset {
-		return nil, fmt.Errorf("requested changeset height has not been recorded by the node yet")
+		return nil, fmt.Errorf("%w: requested changeset height %d has not been recorded by the node yet",
+			ErrDataUnavailable, height)
 	}
 
 	return loadChangesetMetadata(formatChangesetMetadataFilename(m.dir, height))
@@ -385,7 +412,8 @@ func (m *Migrator) GetChangeset(height int64, index int64) ([]byte, error) {
 	}
 
 	if index < 0 || index >= metadata.Chunks {
-		return nil, fmt.Errorf("requested changeset index is out of bounds")
+		return nil, fmt.Errorf("%w: requested changeset index %d is out of range (height %d has %d chunks)",
+			ErrDataUnavailable, index, height, metadata.Chunks)
 	}
 
 	return m.loadChangeset(height, index)

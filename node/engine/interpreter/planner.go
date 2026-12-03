@@ -1693,6 +1693,14 @@ func (i *interpreterPlanner) VisitCreateTableStatement(p0 *parse.CreateTableStat
 			return err
 		}
 
+		// Only a table that gets created adds its foreign keys, so an
+		// IF NOT EXISTS on an existing table stays a no-op.
+		for _, ref := range createTableForeignKeys(p0) {
+			if err := exec.checkForeignKeyReference(ref); err != nil {
+				return err
+			}
+		}
+
 		err = genAndExec(exec, p0)
 		if err != nil {
 			return err
@@ -1700,6 +1708,25 @@ func (i *interpreterPlanner) VisitCreateTableStatement(p0 *parse.CreateTableStat
 
 		return exec.reloadNamespaceCache()
 	})
+}
+
+// createTableForeignKeys returns the references of every foreign key a CREATE
+// TABLE declares, inline on a column or as a table constraint.
+func createTableForeignKeys(stmt *parse.CreateTableStatement) []*parse.ForeignKeyReferences {
+	var refs []*parse.ForeignKeyReferences
+	for _, col := range stmt.Columns {
+		for _, c := range col.Constraints {
+			if ref, ok := c.(*parse.ForeignKeyReferences); ok {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	for _, c := range stmt.Constraints {
+		if fk, ok := c.Constraint.(*parse.ForeignKeyOutOfLineConstraint); ok {
+			refs = append(refs, fk.References)
+		}
+	}
+	return refs
 }
 
 func (i *interpreterPlanner) VisitDropTableStatement(p0 *parse.DropTableStatement) any {
@@ -2268,6 +2295,12 @@ func (i *interpreterPlanner) VisitRenameTable(p0 *parse.RenameTable) any {
 
 func (i *interpreterPlanner) VisitAddTableConstraint(p0 *parse.AddTableConstraint) any {
 	return alterTableActionFunc(func(exec *executionContext, tbl *engine.Table) error {
+		if fk, ok := p0.Constraint.Constraint.(*parse.ForeignKeyOutOfLineConstraint); ok {
+			if err := exec.checkForeignKeyReference(fk.References); err != nil {
+				return err
+			}
+		}
+
 		// this could be better if we found Postgres's auto-generated name and checked for that,
 		// but for now, we just check if the name exists. The error will get caught by Postgres,
 		// so it's not a huge deal.

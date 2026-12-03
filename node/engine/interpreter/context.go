@@ -188,17 +188,56 @@ func (e *executionContext) getTable(namespace, tableName string) (*engine.Table,
 // These rules are not handled in the accessController because they are always
 // enforced, regardless of the roles and privileges of the caller.
 func (e *executionContext) checkNamespaceMutatbility() error {
-	if e.scope.namespace == engine.InfoNamespace {
+	return e.checkNamespaceMutatbilityOf(e.scope.namespace)
+}
+
+// checkNamespaceMutatbilityOf is checkNamespaceMutatbility for any namespace.
+// It fails with engine.ErrNamespaceNotFound for a namespace the engine does
+// not know, such as a node-internal Postgres schema.
+func (e *executionContext) checkNamespaceMutatbilityOf(namespace string) error {
+	if namespace == engine.InfoNamespace {
 		return engine.ErrCannotMutateInfoNamespace
 	}
 
-	ns2, err := e.getNamespace(e.scope.namespace)
+	ns2, err := e.getNamespace(namespace)
 	if err != nil {
 		return err
 	}
 
 	if ns2.namespaceType == namespaceTypeExtension && !e.engineCtx.OverrideAuthz {
-		return fmt.Errorf(`%w: "%s"`, engine.ErrCannotMutateExtension, e.scope.namespace)
+		return fmt.Errorf(`%w: "%s"`, engine.ErrCannotMutateExtension, namespace)
+	}
+
+	return nil
+}
+
+// checkForeignKeyReference authorizes a foreign key that references a table in
+// another namespace. CREATE or ALTER on the statement namespace covers a
+// reference within it, but a reference to another namespace also acts on that
+// namespace:
+//   - it reads it: inserting a row shows whether the referenced key exists;
+//   - it changes the referenced table: Postgres attaches triggers to it, and
+//     referenced rows can no longer be deleted or have their key updated (with
+//     NO ACTION or RESTRICT), nor the table be dropped without CASCADE.
+//
+// Postgres has a REFERENCES privilege for this. Kwil has none, so the caller
+// needs what reading and changing the referenced namespace need: SELECT and
+// ALTER on it, and the namespace must be one that can be changed (not info, an
+// extension or a schema the engine does not know).
+func (e *executionContext) checkForeignKeyReference(ref *parse.ForeignKeyReferences) error {
+	namespace := ref.RefTableNamespace
+	if namespace == "" || namespace == e.scope.namespace {
+		return nil
+	}
+
+	if err := e.checkNamespaceMutatbilityOf(namespace); err != nil {
+		return fmt.Errorf(`foreign key references %s.%s: %w`, namespace, ref.RefTable, err)
+	}
+
+	for _, priv := range []privilege{_SELECT_PRIVILEGE, _ALTER_PRIVILEGE} {
+		if err := e.checkPrivilegeOnNamespace(priv, namespace); err != nil {
+			return fmt.Errorf(`foreign key references %s.%s: %w`, namespace, ref.RefTable, err)
+		}
 	}
 
 	return nil
@@ -701,76 +740,62 @@ func (e *executionContext) getValues(names []string) ([]Value, error) {
 // prepareQuery prepares a query for execution.
 // It will check the cache for a prepared statement, and if it does not exist,
 // it will parse the SQL, create a logical plan, and cache the statement.
+//
+// An execution that can mutate state gets the deterministic form of the
+// statement, which the planner rewrites to apply default ordering; a read-only
+// call gets the form without it. The two forms are cached apart, so a
+// transaction never runs a form that a read-only call prepared.
 func (e *executionContext) prepareQuery(sql string) (pgSql string, plan *logical.AnalyzedPlan, args []Value, err error) {
-	cached, ok := statementCache.get(e.scope.namespace, sql)
-	if ok {
-		// if it is mutating state it must be deterministic
-		if e.canMutateState {
-			values, err := e.getValues(cached.deterministicParams)
-			if err != nil {
-				return "", nil, nil, err
-			}
-
-			return cached.deterministicSQL, cached.deterministicPlan, values, nil
-		}
-		values, err := e.getValues(cached.nonDeterministicParams)
+	key := statementKey{namespace: e.scope.namespace, sql: sql, deterministic: e.canMutateState}
+	stmt, ok := statementCache.get(key)
+	if !ok || !stmt.matchesVariables(e) {
+		stmt, err = e.newPreparedStatement(sql)
 		if err != nil {
 			return "", nil, nil, err
 		}
-		return cached.nonDeterministicSQL, cached.nonDeterministicPlan, values, nil
+		statementCache.set(key, stmt)
 	}
 
-	deterministicAST, err := getAST(sql)
+	values, err := e.getValues(stmt.params)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	nondeterministicAST, err := getAST(sql)
+	return stmt.sql, stmt.plan, values, nil
+}
+
+// newPreparedStatement parses, plans and generates a statement for the current
+// execution. makePlan applies default ordering if e.canMutateState is set.
+func (e *executionContext) newPreparedStatement(sql string) (*preparedStatement, error) {
+	ast, err := getAST(sql)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, err
 	}
 
-	deterministicPlan, err := makePlan(e, deterministicAST)
+	plan, err := makePlan(e, ast)
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("%w: %w", engine.ErrQueryPlanner, err)
+		return nil, fmt.Errorf("%w: %w", engine.ErrQueryPlanner, err)
 	}
 
-	nonDeterministicPlan, err := makePlan(e, nondeterministicAST)
+	pgSQL, params, err := pggenerate.GenerateSQL(ast, e.scope.namespace, e.getVariableType)
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("%w: %w", engine.ErrQueryPlanner, err)
+		return nil, fmt.Errorf("%w: %w", engine.ErrPGGen, err)
 	}
 
-	deterministicSQL, deterministicParams, err := pggenerate.GenerateSQL(deterministicAST, e.scope.namespace, e.getVariableType)
-	if err != nil {
-		return "", nil, nil, fmt.Errorf("%w: %w", engine.ErrPGGen, err)
-	}
-
-	nonDeterministicSQL, nonDeterministicParams, err := pggenerate.GenerateSQL(nondeterministicAST, e.scope.namespace, e.getVariableType)
-	if err != nil {
-		return "", nil, nil, fmt.Errorf("%w: %w", engine.ErrPGGen, err)
-	}
-
-	statementCache.set(e.scope.namespace, sql, &preparedStatement{
-		deterministicPlan:      deterministicPlan,
-		deterministicSQL:       deterministicSQL,
-		deterministicParams:    deterministicParams,
-		nonDeterministicPlan:   nonDeterministicPlan,
-		nonDeterministicSQL:    nonDeterministicSQL,
-		nonDeterministicParams: nonDeterministicParams,
-	})
-
-	if e.canMutateState {
-		values, err := e.getValues(deterministicParams)
+	varTypes := make(map[string]*types.DataType, len(params))
+	for _, name := range params {
+		dt, err := e.getVariableType(name)
 		if err != nil {
-			return "", nil, nil, err
+			return nil, err
 		}
+		varTypes[name] = dt
+	}
 
-		return deterministicSQL, deterministicPlan, values, nil
-	}
-	values, err := e.getValues(nonDeterministicParams)
-	if err != nil {
-		return "", nil, nil, err
-	}
-	return nonDeterministicSQL, nonDeterministicPlan, values, nil
+	return &preparedStatement{
+		plan:     plan,
+		sql:      pgSQL,
+		params:   params,
+		varTypes: varTypes,
+	}, nil
 }
 
 // getAST gets the AST of a SQL statement.
@@ -836,36 +861,61 @@ func makePlan(e *executionContext, ast *parse.SQLStatement) (*logical.AnalyzedPl
 }
 
 // preparedStatement is a SQL statement that has been parsed and planned
-// against a schema (a set of tables with some actions).
-// It separates into two forms: deterministic and non-deterministic.
-// This is necessary because we use the AST to generate Postgres SQL
-// queries, so we actually modify the AST to make it deterministic.
+// against a schema (a set of tables with some actions), in one of two forms:
+// deterministic or non-deterministic (see prepareQuery). The forms differ
+// because the planner modifies the AST to make it deterministic, and the
+// Postgres SQL is generated from the AST.
 type preparedStatement struct {
-	deterministicPlan *logical.AnalyzedPlan
-	deterministicSQL  string
-	// the params for deterministic and non-deterministic
-	// queries _should_ be the same, but I am keeping them separate
-	// because it might change based on the implementation of the planner
-	deterministicParams    []string
-	nonDeterministicPlan   *logical.AnalyzedPlan
-	nonDeterministicSQL    string
-	nonDeterministicParams []string
+	plan *logical.AnalyzedPlan
+	// sql is the generated Postgres SQL.
+	sql string
+	// params are the variables bound to $1, $2, ... in sql.
+	params []string
+	// varTypes are the types the variables in params had when the statement
+	// was prepared. The plan and the generated SQL depend on them ($v becomes
+	// $1::NUMERIC(6,2)), but the cache key does not include them: two actions
+	// can run the same statement text with variables of different types, and an
+	// action can be replaced with new parameter types.
+	varTypes map[string]*types.DataType
+}
+
+// matchesVariables reports whether every variable the statement references
+// still has the type it had when the statement was prepared.
+func (p *preparedStatement) matchesVariables(e *executionContext) bool {
+	for name, want := range p.varTypes {
+		got, err := e.getVariableType(name)
+		if err != nil || !got.EqualsStrict(want) {
+			return false
+		}
+	}
+	return true
+}
+
+// statementKey identifies a cached statement: its text in a namespace, and
+// whether it is the deterministic form.
+type statementKey struct {
+	namespace     string
+	sql           string
+	deterministic bool
 }
 
 // statementCache caches parsed statements.
-// It is reloaded when schema changes are made to the namespace
+// It is reloaded when schema changes are made to the namespace.
+// An entry is used only if its variables still have the same types
+// (see preparedStatement.matchesVariables); otherwise the statement is
+// prepared again and replaces it.
 type preparedStatements struct {
-	cache *lru.Map[[2]string, *preparedStatement]
+	cache *lru.Map[statementKey, *preparedStatement]
 }
 
 // get gets a prepared statement from the cache.
-func (p *preparedStatements) get(namespace, query string) (*preparedStatement, bool) {
-	return p.cache.Get([2]string{namespace, query})
+func (p *preparedStatements) get(key statementKey) (*preparedStatement, bool) {
+	return p.cache.Get(key)
 }
 
 // set sets a prepared statement in the cache.
-func (p *preparedStatements) set(namespace, query string, stmt *preparedStatement) {
-	p.cache.Put([2]string{namespace, query}, stmt)
+func (p *preparedStatements) set(key statementKey, stmt *preparedStatement) {
+	p.cache.Put(key, stmt)
 }
 
 // clear clears the cache namespace.
@@ -874,7 +924,7 @@ func (p *preparedStatements) clear() {
 }
 
 var statementCache = &preparedStatements{
-	cache: lru.NewMap[[2]string, *preparedStatement](1000),
+	cache: lru.NewMap[statementKey, *preparedStatement](1000),
 }
 
 // executable is the interface and function to call a built-in Postgres function,

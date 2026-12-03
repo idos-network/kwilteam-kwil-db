@@ -378,7 +378,7 @@ func newLockFixture(t *testing.T) *lockFixture {
 		MaxVotesPerTx: 100,
 	}
 	f.valHash = (&ConsensusEngine{validatorSet: valSet}).validatorSetHash()
-	f.prev = ktypes.NewBlock(3, types.Hash{}, types.Hash{}, f.valHash, f.params.Hash(), time.Now().Add(-time.Minute), nil)
+	f.prev = ktypes.NewBlock(testChainID, 3, types.Hash{}, types.Hash{}, f.valHash, f.params.Hash(), time.Now().Add(-time.Minute), nil)
 	return f
 }
 
@@ -397,6 +397,7 @@ func (f *lockFixture) engine(t *testing.T, self int) (*ConsensusEngine, *lockTes
 
 	acks := make(chan *types.AckRes, 8)
 	ce := &ConsensusEngine{
+		chainID:          testChainID,
 		log:              log.DiscardLogger,
 		privKey:          f.keys[self],
 		pubKey:           f.keys[self].Public(),
@@ -427,7 +428,7 @@ func (f *lockFixture) engine(t *testing.T, self int) (*ConsensusEngine, *lockTes
 // block returns the block after parent proposed and signed by keys[proposer].
 func (f *lockFixture) block(t *testing.T, proposer int, parent *ktypes.Block, stamp time.Time) *ktypes.Block {
 	t.Helper()
-	blk := ktypes.NewBlock(parent.Header.Height+1, parent.Hash(), types.Hash{}, f.valHash, f.params.Hash(), stamp.Truncate(time.Millisecond).UTC(), nil)
+	blk := ktypes.NewBlock(testChainID, parent.Header.Height+1, parent.Hash(), types.Hash{}, f.valHash, f.params.Hash(), stamp.Truncate(time.Millisecond).UTC(), nil)
 	require.NoError(t, blk.Sign(f.keys[proposer]))
 	return blk
 }
@@ -442,7 +443,7 @@ func (f *lockFixture) certificate(t *testing.T, blk *ktypes.Block, signers ...in
 	t.Helper()
 	ci := &ktypes.CommitInfo{}
 	for _, i := range signers {
-		sig, err := ktypes.SignVote(blk.Hash(), true, &ci.AppHash, f.keys[i])
+		sig, err := ktypes.SignVote(testChainID, blk.Hash(), true, &ci.AppHash, f.keys[i])
 		require.NoError(t, err)
 		ci.Votes = append(ci.Votes, &ktypes.VoteInfo{AckStatus: ktypes.AckAgree, Signature: *sig})
 	}

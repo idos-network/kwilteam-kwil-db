@@ -46,7 +46,7 @@ func TestCommitInvokesHookBeforeDBCommit(t *testing.T) {
 		}
 	}
 
-	blk := ktypes.NewBlock(1, zeroHash, zeroHash, zeroHash, zeroHash, time.Now(), nil)
+	blk := ktypes.NewBlock(testChainID, 1, zeroHash, zeroHash, zeroHash, zeroHash, time.Now(), nil)
 	blkHash := blk.Hash()
 
 	ce.state.blockRes = &blockResult{
@@ -136,7 +136,7 @@ func commitBlockAndReset(t *testing.T, root string) ([]byte, []byte) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	block := ktypes.NewBlock(1, zeroHash, zeroHash, zeroHash, zeroHash, time.Now(), nil)
+	block := ktypes.NewBlock(testChainID, 1, zeroHash, zeroHash, zeroHash, zeroHash, time.Now(), nil)
 	blockHash := block.Hash()
 
 	req := &ktypes.BlockExecRequest{
@@ -220,6 +220,7 @@ func buildCrashConsensusConfig(t *testing.T, root string, reset bool) (*Config, 
 	require.NoError(t, err)
 
 	cfg := &Config{
+		ChainID:               genCfg.ChainID,
 		PrivateKey:            privKey,
 		Leader:                pubKey,
 		Mempool:               mp,

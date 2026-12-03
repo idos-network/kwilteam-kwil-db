@@ -29,21 +29,70 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 - Block execution checks the chain ID of every transaction in a block, as the
   mempool does, instead of relying on the check of the node that admitted it. A
-  transaction with a non-empty chain ID other than this chain's fails with
-  `CodeWrongChain` and isn't executed; the rest of the block still runs. Before,
-  a proposer could include a transaction a user signed for another chain (for
-  example a testnet) and every validator executed it. (#60, IDOS-143)
+  transaction signed for another chain fails with `CodeWrongChain` and isn't
+  executed; the rest of the block still runs. Before, a proposer could include
+  a transaction a user signed for another chain (for example a testnet) and
+  every validator executed it. (#60, IDOS-143)
+- A transaction with an empty chain ID is rejected like one signed for another
+  chain, by the mempool and by block execution: `CodeWrongChain`, `wrong chain
+  ID: transaction has no chain ID`. Before, the check was skipped when the
+  chain ID was empty, so a transaction signed without one was valid on every
+  chain. The node signs its own transactions with this chain's ID, and the Go
+  client takes the node's chain ID when none is configured. A genesis without
+  `chain_id` now fails the startup checks. (#75, IDOS-114)
 
-  This changes block execution (minor version bump), for transactions signed
-  for another chain only. The mempool has always rejected them and the node
-  signs its own transactions with this chain's ID, so an honest leader never
-  proposes one, and blocks without one give the same results on both versions:
-  validators can upgrade one at a time. While versions are mixed, a block that
-  contains such a transaction gives a different app hash on upgraded and older
-  validators, and upgraded validators can halt. Keep the mixed-version window
-  short. A node replaying blocks from before the upgrade fails such a
+  Both entries change block execution, with no activation height. Upgrade all
+  validators at the same time: older nodes still admit a transaction with an
+  empty chain ID to their mempool, so while versions are mixed anyone can get
+  one into a block, and upgraded and older validators then compute different
+  app hashes. A node replaying blocks from before the upgrade fails such a
   transaction if one was executed then, gets a different app hash and halts;
   start new nodes from a snapshot taken after the upgrade.
+- The app hash covers the vote store (`kwild_voting`): the resolutions, votes,
+  voters and processed resolution IDs that block execution writes. Its row
+  changes go into the changeset hash with those of the user namespaces. The
+  changesets that a network migration copies still carry the user namespaces
+  only. Before, these writes were left out of the app hash, so a node whose
+  vote store had diverged (a local fault, a bad snapshot) agreed on the app
+  hash until the difference reached hashed state, for example when a
+  resolution was approved on one node and not on another. A resolution that
+  expired unnoticed never surfaced it. Now the first block that writes the
+  diverging rows gets a different app hash. (#78, IDOS-25)
+
+  This changes the app hash of every block that writes to the vote store, with
+  no activation height: a validator vote or vote body, a validator join, leave
+  or removal, a resolution that is approved or expires. Upgrade all validators
+  at the same height; mixed versions disagree on the first such block. A node
+  replaying blocks from before the upgrade (block sync from genesis, for
+  example) gets a different app hash on the first such block and halts; start
+  new nodes from a snapshot taken after the upgrade.
+- Blocks and validator votes are bound to the chain ID (#79, IDOS-7). The
+  block hash didn't cover the chain, and a vote signed only the block ID and
+  app hash. On two networks with the same validator keys and state, such as a
+  copy started from a snapshot of the other, a block and its commit
+  certificate from one were valid on the other. Block headers are now version
+  1: the chain ID follows the version in the encoding, so it is part of the
+  block hash that the leader signs and the votes cover. Votes also sign the
+  chain ID ahead of the block ID. Nodes reject blocks of version 0 or of
+  another chain, votes signed for another chain, and out-of-sync proofs with a
+  header of another chain. Version 0 headers still decode and hash as before,
+  so stored blocks keep their hashes and the first version 1 block follows the
+  last version 0 one. The block header JSON has `chain_id` from version 1 on.
+  In the Go API, `NewBlock`, `SignVote` and `VoteInfo.Verify` take the chain
+  ID, and `consensus.Config` needs `ChainID`.
+
+  This changes consensus, with no activation height:
+  - All nodes, sentries too, switch at the same height. Stop the leader, wait
+    until every other node has its last block, stop them, upgrade all and
+    start. A node left behind that height can't sync the remaining version 0
+    blocks after the upgrade, and a node that wasn't upgraded can't follow the
+    version 1 blocks.
+  - A node can't replay blocks from before the upgrade (block sync from
+    genesis, for example); new nodes start from a snapshot taken after it.
+  - A vote lock written before the upgrade, for a proposal that wasn't
+    committed when the nodes stopped, is dropped on start. Otherwise the
+    validators that voted for it would refuse every version 1 block at that
+    height. The leader's recorded proposal is dropped with it.
 - The changeset hash in the app hash tells all row changes apart (IDOS-29).
   Each change from the WAL is encoded to bytes for the hash. Column values were
   concatenated without their lengths (the length was computed and dropped), so
@@ -55,15 +104,57 @@ version 0.10.1). Upstream history before that point isn't listed here.
   (`I`/`U`/`D`/`T`), and relation names and column values have a `uint32`
   length prefix (`node/pg/repl.go`).
 
-  This changes the app hash of every block that writes to a `ds_*` table, and
-  there is no activation height: all validators must switch at the same height
-  (stop them, upgrade, start). Mixed versions disagree on the first block with
-  a write. A node can't replay blocks from before the upgrade (block sync from
+  This changes the app hash of every block that writes to a hashed table (a
+  `ds_*` namespace or the vote store), and there is no activation height: all
+  validators must switch at the same height (stop them, upgrade, start). Mixed
+  versions disagree on the first block with a write. A node can't replay blocks from before the upgrade (block sync from
   genesis, for example) and halts on the first one with a write; start new
   nodes from a snapshot taken after the upgrade.
 
 ### Fixed
 
+- The interpreter's statement cache reuses a prepared statement only while its
+  variables have the same types, and a transaction no longer runs a form of a
+  statement that a read-only call prepared (#74, IDOS-1). The cache was keyed
+  on the namespace and the statement text, but the generated SQL casts each
+  variable to its type (`$v` becomes `$1::NUMERIC(6,2)`) and the plan depends
+  on those types too. So:
+  - Two actions with the same statement text and a variable of different types
+    shared the SQL of whichever ran first. With `NUMERIC(6,2)` cached, a
+    `NUMERIC(10,4)` value was rounded to two decimals, or failed with a numeric
+    overflow.
+  - `CREATE OR REPLACE ACTION` with new parameter types kept the old SQL for
+    unchanged statements until the next table or index DDL or a restart.
+  - A read-only call (RPC `call`) that prepared a statement first also built
+    and cached its deterministic form, without default ordering (`ORDER BY`
+    every result column). A transaction that ran the statement later used that
+    form and read rows in the order Postgres returned them.
+
+  Each entry now keeps the types of its variables and is prepared again when
+  they differ. The deterministic and read-only forms are cached apart, and each
+  is prepared only by its own kind of execution. Read-only calls get rows
+  without default ordering, as they did when they prepared the statement
+  first; before, they got it if a transaction had prepared the statement.
+
+  The cache is per node and starts empty, so which SQL a node ran depended on
+  its own history (restarts, RPC calls it served), and validators could get
+  different app hashes for the same block. This changes block execution (minor
+  version bump), only where a node used a stale entry: a node with an empty
+  cache already ran what every node runs now. So a node replaying blocks gets
+  what the old build gets when it starts empty and serves no RPC calls while
+  it syncs. There is no activation height: the old behavior depended on each
+  node's cache, not on the chain, so no height could reproduce it. For idOS:
+  - No statement ran with variables of other types. Every action version in
+    idos-schema since the 0.10 schema (2025-02-25 to `366509a`) was checked.
+    The only such statement, in `create_credentials_by_dwg`
+    (`$dwg_access_grant_timelock` INT8, then TEXT), changed on 2025-02-28,
+    before idOS ran kwil-db 0.10. Of the Go extensions, only the ERC-20 bridge
+    passes `NUMERIC` values, always as `NUMERIC(78,0)`.
+  - The ordering case applies to statements that both RPC calls and
+    transactions run, and changes a result only when it depends on row order.
+
+  Validators don't need to upgrade together. Upgraded ones can't diverge from
+  each other this way; older ones still can, as before.
 - `string_agg` and `array_agg` no longer depend on the order in which Postgres
   reads rows (#71, IDOS-99, CO48-72). The generated SQL now always orders
   their input by the aggregate's own arguments:
@@ -154,6 +245,76 @@ version 0.10.1). Upstream history before that point isn't listed here.
   broadcast gets the first result. Block execution and the app hash don't
   change.
 
+- The engine's in-memory state is restored when the database transaction it
+  belongs to rolls back (#70, IDOSAPPS-533, IDOS-71, IDOS-84). The engine
+  rolled back only the in-memory changes of a call that failed: deployed
+  schema, roles and extension caches such as the ERC-20 bridge balances. Where several calls share
+  one savepoint, the changes of the calls that succeeded stayed in memory while
+  the database dropped them, until the node restarted:
+  - An EXECUTE with several argument sets where a later set fails. For example,
+    `lock` on a bridge instance with `[[1], [-1]]` left the bridge's in-memory
+    balance one unit above `reward_instances.balance` on every node, and a
+    withdrawal of the whole bridge balance (`request_balance_withdrawal`)
+    then failed (IDOSAPPS-533).
+  - A resolution that fails after changing an extension cache (IDOS-71).
+  - A block that fails to execute or is rolled back (discarded proposal).
+    `TxApp.Rollback` didn't restore the engine, and a failed `ExecuteBlock`
+    didn't roll back the TxApp state (accounts, validators) or the pending
+    parameter updates at all (IDOS-84).
+
+  The interpreter gets `Snapshot()`, which copies its in-memory state and
+  returns a function that restores it. TxApp takes a snapshot before the
+  savepoint of each transaction and of each resolution and restores it when
+  that savepoint doesn't commit (error, failed commit, panic) or, for a
+  transaction, when the enclosing transaction of the spend fails to commit.
+  `TxApp.Begin`, now called by `ExecuteBlock`, takes one for the block, which
+  `TxApp.Rollback` restores and `TxApp.Commit` drops. A failed `ExecuteBlock`
+  now rolls back the TxApp state and the chain context the same way as
+  `BlockProcessor.Rollback`. Each transaction makes one more copy of the
+  engine state; each call already made one.
+
+  This changes block execution (minor version bump), only after such a failed
+  transaction, resolution or block: the in-memory state now matches the
+  database, where before it could be ahead of it. Roll it out to all
+  validators together (stop them all, upgrade, start). While versions are
+  mixed, any user can make the older validators drift again with a failing
+  EXECUTE like the one above, and a later transaction that reads the bridge's
+  in-memory balance (`issue`, `unlock`, `request_balance_withdrawal`) can then
+  succeed on older validators and fail on upgraded ones, which gives a
+  different app hash. A node replaying blocks from before the upgrade can get
+  a different app hash if such a failure was followed by a transaction that
+  read the drifted state; start new nodes from a snapshot taken after the
+  upgrade.
+- User RPC methods answer requests the node can't serve with a client error
+  instead of `-32603`, the only code the server sends as HTTP 500, and log the
+  cause of real failures (#80):
+  - `user.get_withdrawal_proof` failed for every request with a valid epoch ID
+    and recipient, with `user does not have privilege SELECT on namespace
+    "kwil_erc20_meta"`, on a network that revokes `SELECT` on
+    `kwil_erc20_meta` from the `default` role to close ad-hoc reads through
+    `user.query` (idOS does). Its fixed reads of the bridge tables now run on
+    a read-only transaction with authorization overridden, as the extensions'
+    own reads do; `user.query` stays closed. An unknown epoch is `-32602`
+    again. The same reads in `user.listener_sync_status` failed silently, so
+    `escrow_address` and `erc20_address` were empty; a failure there is now
+    logged as a warning. Messages for real failures no longer include the
+    engine's error text.
+  - `user.changeset_metadata`, `user.changeset` and
+    `user.migration_genesis_chunk` returned `-32603`, with no log line, for
+    every request while no migration is active, and during a migration for a
+    height outside it, a height not recorded yet, a genesis snapshot not
+    created yet or an index out of range. These are now `-32602` with the
+    reason (`no active migration`, `migration data unavailable: ...`); the
+    migrator returns `ErrDataUnavailable` for them. Read failures stay
+    `-32603` and are logged with the height or chunk index.
+  - `user.authenticated_query` with an unknown `auth_type`, or a sender the
+    authenticator can't read, returned `-32603`. It now returns `-601`
+    (`ErrorIdentInvalid`), as `user.call` does.
+
+  Block execution and the app hash don't change. `task test:unit` now also
+  runs the user service tests that read `kwil_test_db` through the erc20 test
+  shims (`kwiltest` tag); CI didn't run them before.
+
 ### Security
 
 - Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
@@ -230,6 +391,65 @@ version 0.10.1). Upstream history before that point isn't listed here.
   Block execution and the app hash don't change. Upgrade the leader first:
   an older leader that restarts in the middle of a round proposes a new
   block, which upgraded validators that voted would refuse.
+- The total power of the validator set can't overflow any more (#76, IDOS-55).
+  Upstream relied on CometBFT's limit of `MaxInt64 / 8` and had none of its own
+  after it dropped CometBFT. A join request could ask for any power up to
+  `MaxUint64`, and the validator powers were summed unchecked. Once approved
+  joins took the total above `MaxInt64`, it wrapped to a negative number, so did
+  the 2/3 threshold, and a single vote confirmed any resolution (validator
+  joins and removals, bridge events). The ERC-20 bridge's epoch threshold
+  (`totalPower*2`) wrapped once the total was above `MaxInt64 / 2`.
+  - A validator join that asks for more than `voting.MaxTotalPower`
+    (`MaxInt64 / 8`) fails with `CodeInvalidAmount`.
+  - `SetValidatorPower` refuses a power that would take the total of the set,
+    with the updates already made in the block, above `MaxTotalPower`. An
+    approved join that would is logged (`error resolving resolution`) and not
+    applied, and a genesis file with more fails when the chain is initialized.
+    Lowering a power is always allowed.
+  - If the total still doesn't fit in an int64 (a set built before this fix),
+    block execution fails instead of confirming resolutions, and the bridge's
+    `vote_epoch` fails instead of confirming the epoch. The bridge threshold is
+    now `total - total/3`, the same value as before wherever the old formula
+    didn't overflow.
+
+  This changes block execution (minor version bump), only for join requests
+  above the limit, approvals that would take the total above it, and bridge
+  `vote_epoch` calls with a total above `MaxInt64 / 2`. `kwild validators join`
+  always asks for power 1, so blocks without such a request give the same
+  results on both versions. There is no activation height, as with #60, #63
+  and #71. While versions are mixed, a block with a join request above the
+  limit gives a different app hash on upgraded and older validators, so roll it
+  out to all validators together. A node replaying blocks from before the
+  upgrade gets a different app hash if such a request ran then; start new
+  nodes from a snapshot taken after the upgrade.
+- A foreign key to a table in another namespace needs `SELECT` and `ALTER` on
+  that namespace (#77, IDOS-41). `CREATE TABLE` and `ALTER TABLE ... ADD FOREIGN
+  KEY` checked only `CREATE` or `ALTER` on the namespace of the statement, so
+  a role with that could reference any table, for example `main.users`,
+  without any privilege on it, and then:
+  - see whether a key exists in the referenced table, by inserting it into its
+    own table, which revoking `SELECT` was meant to prevent;
+  - keep the referenced rows from being deleted or getting a new key (with
+    the default `NO ACTION`), and the table from being dropped without
+    `CASCADE`, in a namespace it can't write to.
+
+  Postgres has a `REFERENCES` privilege for this. Kwil has none, and adding one
+  changes the `kwild_engine.privilege_type` enum, so a reference needs what
+  reading and changing the referenced namespace need. That namespace must also
+  be one that can be changed, for the owner too: a reference to `info`, to an
+  extension namespace (unless the extension itself creates it) or to a Postgres
+  schema that isn't a namespace (such as `kwild_engine`) fails, the way
+  `ALTER` on it does. A reference within the statement namespace still needs
+  only `CREATE` or `ALTER` on it, and `CREATE TABLE IF NOT EXISTS` on a table
+  that exists is still a no-op.
+
+  This changes block execution (minor version bump), only for such DDL. On
+  idOS none could run: raw statements are admitted from the database owner
+  only (#38), actions can't hold DDL, no role but the owner has `CREATE` or
+  `ALTER`, and idos-schema declares no foreign key to another namespace. There
+  is no activation height. Roll it out to all validators together. A node
+  replaying blocks from before the upgrade gets a different app hash if such a
+  statement ran then; start new nodes from a snapshot taken after the upgrade.
 
 ## 0.12.4 - 2026-11-27
 

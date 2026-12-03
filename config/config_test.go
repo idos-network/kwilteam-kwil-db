@@ -656,3 +656,11 @@ auto_blacklist_duration = "1h"
 		})
 	}
 }
+
+// IDOS-114: transactions must be signed for the genesis chain ID, so a
+// genesis without one is rejected.
+func TestGenesisSanityChecksRequireChainID(t *testing.T) {
+	gc := DefaultGenesisConfig()
+	gc.ChainID = ""
+	require.ErrorContains(t, gc.SanityChecks(), "chain ID is required")
+}

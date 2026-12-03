@@ -12,6 +12,7 @@ import (
 	"github.com/trufnetwork/kwil-db/core/crypto"
 	"github.com/trufnetwork/kwil-db/core/crypto/auth"
 	ktypes "github.com/trufnetwork/kwil-db/core/types"
+	nodetypes "github.com/trufnetwork/kwil-db/node/types"
 )
 
 // ethUserTx is an execute tx signed the way kwil-cli signs for a user:
@@ -81,7 +82,7 @@ func execTestProcessor(t *testing.T) (*BlockProcessor, *countingTxApp) {
 
 func executeTestBlock(t *testing.T, bp *BlockProcessor, height int64, txs ...*ktypes.Transaction) *ktypes.BlockExecResult {
 	t.Helper()
-	blk := ktypes.NewBlock(height, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Unix(1_000_000, 0), txs)
+	blk := ktypes.NewBlock("test", height, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, ktypes.Hash{}, time.Unix(1_000_000, 0), txs)
 
 	// The proposer is another node: this processor acts as a follower.
 	_, leader := genNodeKeyAndSigner(t)
@@ -115,29 +116,68 @@ func TestExecuteBlockFailsTxWithInvalidSignature(t *testing.T) {
 	require.Equal(t, []ktypes.Hash{honest.Hash()}, app.executed, "a tx with an invalid signature must not be executed")
 }
 
-// IDOS-143: a follower must not execute a block tx validly signed by a user
-// for another chain (e.g. replayed from a testnet by the proposer). The tx
-// fails; the block and the txs for this chain, or for no chain, still run.
+// ethUserTxForChain is ethUserTx signed for chainID.
+func ethUserTxForChain(t *testing.T, signer auth.Signer, chainID string, nonce uint64) *ktypes.Transaction {
+	t.Helper()
+	tx := ethUserTx(t, signer, nonce)
+	tx.Body.ChainID = chainID
+	require.NoError(t, tx.Sign(signer))
+	return tx
+}
+
+func checkTestTx(bp *BlockProcessor, tx *ktypes.Transaction) error {
+	return bp.checkTx(context.Background(), &mockTx{}, nodetypes.NewTx(tx), 1, time.Unix(1_000_000, 0), false)
+}
+
+// IDOS-143, IDOS-114: a follower must not execute a block tx validly signed by
+// a user for another chain (e.g. replayed from a testnet by the proposer), or
+// for no chain, which would be valid on every chain. The tx fails; the block
+// and the tx for this chain still run.
 func TestExecuteBlockFailsTxForOtherChain(t *testing.T) {
 	user := genEthUserSigner(t)
-
-	signedFor := func(chainID string, nonce uint64) *ktypes.Transaction {
-		tx := ethUserTx(t, user, nonce)
-		tx.Body.ChainID = chainID
-		require.NoError(t, tx.Sign(user))
-		return tx
-	}
-	otherChain := signedFor("other-chain", 1)
-	noChain := signedFor("", 2)
-	thisChain := signedFor("test", 3)
+	otherChain := ethUserTxForChain(t, user, "other-chain", 1)
+	noChain := ethUserTxForChain(t, user, "", 2)
+	thisChain := ethUserTxForChain(t, user, "test", 3)
 
 	bp, app := execTestProcessor(t)
 	res := executeTestBlock(t, bp, 1, otherChain, noChain, thisChain)
 
 	require.Equal(t, uint32(ktypes.CodeWrongChain), res.TxResults[0].Code)
-	require.Contains(t, res.TxResults[0].Log, "wrong chain ID")
-	require.Equal(t, uint32(ktypes.CodeOk), res.TxResults[1].Code)
+	require.Contains(t, res.TxResults[0].Log, "wrong chain ID: other-chain")
+	require.Equal(t, uint32(ktypes.CodeWrongChain), res.TxResults[1].Code)
+	require.Contains(t, res.TxResults[1].Log, "wrong chain ID: transaction has no chain ID")
 	require.Equal(t, uint32(ktypes.CodeOk), res.TxResults[2].Code)
-	require.Equal(t, []ktypes.Hash{noChain.Hash(), thisChain.Hash()}, app.executed,
-		"a tx for another chain must not be executed")
+	require.Equal(t, []ktypes.Hash{thisChain.Hash()}, app.executed,
+		"a tx for another chain or for no chain must not be executed")
+}
+
+// IDOS-114: a signed tx is valid on the chain it names only. Each of two
+// chains admits and executes the tx signed for it, and rejects the same
+// user's tx signed for the other chain or for no chain.
+func TestSignedTxIsNotReplayableAcrossChains(t *testing.T) {
+	user := genEthUserSigner(t)
+	forA := ethUserTxForChain(t, user, "chain-a", 1)
+	forB := ethUserTxForChain(t, user, "chain-b", 1)
+	noChain := ethUserTxForChain(t, user, "", 1)
+
+	for _, c := range []struct {
+		chainID    string
+		own, other *ktypes.Transaction
+	}{
+		{"chain-a", forA, forB},
+		{"chain-b", forB, forA},
+	} {
+		bp, app := execTestProcessor(t)
+		bp.chainCtx.ChainID = c.chainID
+
+		require.NoError(t, checkTestTx(bp, c.own), c.chainID)
+		require.ErrorIs(t, checkTestTx(bp, c.other), ktypes.ErrWrongChain, c.chainID)
+		require.ErrorIs(t, checkTestTx(bp, noChain), ktypes.ErrWrongChain, c.chainID)
+
+		res := executeTestBlock(t, bp, 1, c.other, noChain, c.own)
+		require.Equal(t, uint32(ktypes.CodeWrongChain), res.TxResults[0].Code, c.chainID)
+		require.Equal(t, uint32(ktypes.CodeWrongChain), res.TxResults[1].Code, c.chainID)
+		require.Equal(t, uint32(ktypes.CodeOk), res.TxResults[2].Code, c.chainID)
+		require.Equal(t, []ktypes.Hash{c.own.Hash()}, app.executed, c.chainID)
+	}
 }
