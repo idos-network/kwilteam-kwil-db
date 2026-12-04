@@ -28,9 +28,11 @@ const (
 	maxPEXPeers = 200
 	// maxAddrsPerPeer is the most addresses kept for one discovered peer.
 	maxAddrsPerPeer = 8
-	// maxDiscoveredPeers is the number of peers with addresses in the
-	// peerstore above which no new discovered peer is added. Address book,
-	// persistent and whitelisted peers are added regardless.
+	// maxDiscoveredPeers is the number of admitted peers with addresses above
+	// which no new discovered peer is added, and the number of discovered
+	// peers loaded from the address book. Persistent and whitelisted peers are
+	// added regardless. Peers that the DHT put in the peerstore don't count
+	// (CO48-97b).
 	maxDiscoveredPeers = 1000
 )
 

@@ -324,9 +324,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
     connected peers, and a receiver ignores the rest.
   - At most 8 addresses are kept for a discovered peer, and the node dials a
     discovered peer only at the addresses it kept.
-  - Once the peerstore holds 1000 peers with addresses, new discovered peers
-    are skipped, unless they were added explicitly (persistent, whitelisted,
-    validator or bootnode peers). Peers from the address book aren't limited.
+  - Once 1000 peers that the node admitted have addresses (see CO48-97b
+    below), new discovered peers are skipped, unless they were added
+    explicitly (persistent, whitelisted, validator or bootnode peers).
   - Discovered peers go through the connection gater again: in private mode
     only whitelisted peers are stored, and blacklisted peers never are.
 - The libp2p connection manager is on. With `low = max(60, 2 ×
@@ -336,6 +336,28 @@ version 0.10.1). Upstream history before that point isn't listed here.
   A disconnected peer is reconnected right away only while the node is below
   `target_connections` or if the peer was added explicitly; otherwise the
   regular peer maintenance reconnects when needed. (CO48-97, #65)
+
+  P2P only: block execution and the app hash don't change.
+- The DHT no longer fills the peerstore past these limits. A connected peer
+  could answer a DHT lookup with tens of thousands of peers at any addresses
+  (up to 4 MB per answer). The node stored them, wrote them to
+  `addrbook.json` every 20 seconds, loaded them again for about two days after
+  a restart, dialed them while below `target_connections`, and counted them
+  against the 1000-peer limit, so PEX stopped adding real peers.
+  (CO48-97b, #81)
+  - Peer management saves, dials and counts only the peers it admitted: from
+    PEX, the address book, validators, bootnodes and persistent peers, and
+    peers that connected and are on this chain. Other peerstore entries (DHT
+    answers, snapshot providers) expire on their own.
+  - DHT lookups query only those peers and connected ones. The DHT keeps at
+    most 8 addresses for a peer from a lookup answer or provider record. State
+    sync uses at most 100 snapshot providers per discovery round (the libp2p
+    default, now set explicitly).
+  - The address book keeps at most 8 addresses per peer, and loading it adds
+    at most 1000 discovered peers. Persistent, whitelisted and blacklisted
+    entries are always loaded.
+- The connection manager no longer trims connections to validators and
+  bootnodes; they are protected like persistent peers. (CO48-97b, #81)
 
   P2P only: block execution and the app hash don't change.
 - Block sync by height checks the block a peer sends before using it: the

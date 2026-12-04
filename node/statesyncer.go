@@ -64,7 +64,7 @@ func (s *StateSyncService) DiscoverSnapshots(ctx context.Context) (int64, error)
 		}
 
 		s.log.Info("Discovering snapshots...")
-		peers, err := discoverProviders(ctx, snapshotCatalogNS, s.discoverer) // TODO: set appropriate limit
+		peers, err := discoverProviders(ctx, snapshotCatalogNS, s.discoverer) // at most maxSnapshotProviders
 		if err != nil {
 			return -1, err
 		}

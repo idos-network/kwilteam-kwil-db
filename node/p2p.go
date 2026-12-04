@@ -146,7 +146,7 @@ func NewP2PService(ctx context.Context, cfg *P2PServiceConfig, host host.Host) (
 	host.SetStreamHandler(pubsub.GossipSubID_v12, dummyStreamHandler)
 
 	mode := dht.ModeServer
-	dht, err := makeDHT(ctx, host, nil, mode, pmCfg.PEX)
+	dht, err := makeDHT(ctx, host, nil, mode, pmCfg.PEX, pm.IsKnown)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create DHT: %w", err)
 	}

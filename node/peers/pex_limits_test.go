@@ -100,12 +100,12 @@ func newLimitsTestPeerMan(t *testing.T, cg *WhitelistGater) *PeerMan {
 func TestAddPeerAddrsPeerstoreCap(t *testing.T) {
 	pm := newLimitsTestPeerMan(t, nil)
 
-	room := maxDiscoveredPeers - len(pm.ps.PeersWithAddrs()) // the host itself is in there
+	room := maxDiscoveredPeers - pm.numAdmittedWithAddrs()
 	peers := fakePeers(t, room+1, 1)
 	for _, p := range peers[:room] {
 		require.True(t, pm.addPeerAddrs(peer.AddrInfo(p.AddrInfo)))
 	}
-	require.Len(t, pm.ps.PeersWithAddrs(), maxDiscoveredPeers)
+	require.Equal(t, maxDiscoveredPeers, pm.numAdmittedWithAddrs())
 
 	// A new discovered peer is skipped once the peerstore is full...
 	extra := peer.AddrInfo(peers[room].AddrInfo)
@@ -166,7 +166,7 @@ func TestAddPeerAddrsExplicitPeersExempt(t *testing.T) {
 	pm := newLimitsTestPeerMan(t, cg)
 	cg.SetPeerMan(pm)
 
-	room := maxDiscoveredPeers - len(pm.ps.PeersWithAddrs())
+	room := maxDiscoveredPeers - pm.numAdmittedWithAddrs()
 	peers := fakePeers(t, room+3, 1)
 	for _, p := range peers[:room] {
 		require.True(t, pm.addPeerAddrs(peer.AddrInfo(p.AddrInfo)))
@@ -205,7 +205,7 @@ func TestAddPeerAddrsConcurrentCap(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	require.Len(t, pm.ps.PeersWithAddrs(), maxDiscoveredPeers)
+	require.Equal(t, maxDiscoveredPeers, pm.numAdmittedWithAddrs())
 }
 
 // Above the connection target, a disconnected peer is reconnected right away
