@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/trufnetwork/kwil-db/core/crypto"
 	"github.com/trufnetwork/kwil-db/core/log"
 	ktypes "github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/node/types"
@@ -15,13 +16,19 @@ import (
 
 // The commit info of a block comes from the peer that announced or served the
 // block. Only its votes are signed (block ID and app hash), so a peer can send
-// any app hash, votes or param updates with a real block. These tests check
-// that such a commit info neither halts the node nor makes it roll back, and
-// that block sync and catch-up fetch the block again instead of stopping
-// (CF2-kwil-db-4b).
+// any app hash, votes, param or validator updates with a real block. These
+// tests check that such a commit info neither halts the node nor makes it roll
+// back, and that block sync and catch-up fetch the block again instead of
+// stopping.
 
 // forgedParamUpdates are valid param updates that the block did not produce.
 var forgedParamUpdates = ktypes.ParamUpdates{ktypes.ParamNameMaxBlockSize: int64(1)}
+
+// forgedValidatorUpdates are validator updates that the block did not produce.
+var forgedValidatorUpdates = []*ktypes.Validator{{
+	AccountID: ktypes.AccountID{Identifier: types.HexBytes{1, 2, 3}, KeyType: crypto.KeyTypeSecp256k1},
+	Power:     100,
+}}
 
 // forgedCommitInfos are commit infos for blk that a peer can make up.
 func forgedCommitInfos(t *testing.T, f *lockFixture, blk *ktypes.Block) map[string]*ktypes.CommitInfo {
@@ -45,7 +52,8 @@ func requireNoHalt(t *testing.T, ce *ConsensusEngine) {
 }
 
 // requireCommitted checks that blk is the last committed block and that the
-// commit info stored with it has the node's own (empty) param updates.
+// commit info stored with it has the node's own (empty) param and validator
+// updates.
 func requireCommitted(t *testing.T, ce *ConsensusEngine, blk *ktypes.Block) {
 	t.Helper()
 	require.Equal(t, blk.Header.Height, ce.lastCommitHeight())
@@ -53,6 +61,7 @@ func requireCommitted(t *testing.T, ce *ConsensusEngine, blk *ktypes.Block) {
 	_, ci, err := ce.blockStore.Get(blk.Hash())
 	require.NoError(t, err)
 	require.Empty(t, ci.ParamUpdates)
+	require.Empty(t, ci.ValidatorUpdates)
 }
 
 // A validator that executed the proposal gets a block announcement for it
@@ -90,15 +99,16 @@ func TestBlockAnnouncementWithForgedCommitInfo(t *testing.T) {
 	}
 }
 
-// Param updates are not signed. With a matching app hash, different param
-// updates in the commit info come from the peer: the node commits the block
-// and stores its own updates, on every commit path.
-func TestForgedParamUpdatesDoNotHalt(t *testing.T) {
+// Param and validator updates are not signed. With a matching app hash,
+// different updates in the commit info come from the peer: the node commits
+// the block and stores its own updates, on every commit path.
+func TestForgedUpdatesDoNotHalt(t *testing.T) {
 	ctx := context.Background()
 	f := newLockFixture(t)
 	blk := f.block(t, 0, f.prev, time.Now())
 	ci := f.certificate(t, blk, 0, 2, 3)
 	ci.ParamUpdates = forgedParamUpdates
+	ci.ValidatorUpdates = forgedValidatorUpdates
 	require.NoError(t, ktypes.ValidateUpdates(ci.ParamUpdates))
 
 	t.Run("announcement after executing the proposal", func(t *testing.T) {

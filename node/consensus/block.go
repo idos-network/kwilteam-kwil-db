@@ -356,6 +356,7 @@ func (ce *ConsensusEngine) executeBlock(ctx context.Context, blkProp *blockPropo
 		txResults: results.TxResults,
 		// vote is set in processBlockProposal
 		paramUpdates: results.ParamUpdates,
+		valUpdates:   results.ValidatorUpdates,
 	}
 
 	// reset the catchup timer as we have successfully processed a new block proposal

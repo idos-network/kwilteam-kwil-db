@@ -373,6 +373,10 @@ version 0.10.1). Upstream history before that point isn't listed here.
     the block. The halt reason for an app hash mismatch reads `AppHash
     mismatch, halting the node. expected: <computed>, received: <commit info>`
     on every path.
+  - The validator updates of a block were never filled in, so the
+    `validator_updates` of a commit info (block RPC `commit_info`, block
+    announcements) were always empty. Blocks that change the validator set now
+    list the changes there. Nothing reads them to change the validator set.
 
   Block execution and the app hash don't change: validators can upgrade one at
   a time.

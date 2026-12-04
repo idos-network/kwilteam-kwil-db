@@ -755,7 +755,8 @@ func TestValidatorStateMachine(t *testing.T) {
 						val.blkRequester = func(ctx context.Context, height int64) (types.Hash, []byte, *ktypes.CommitInfo, int64, error) {
 							defer func() { cnt += 1 }()
 
-							if cnt < 1 {
+							// the network has no block above blkProp2 yet
+							if cnt < 1 || height != blkProp2.height {
 								return zeroHash, nil, nil, 0, types.ErrBlkNotFound
 							}
 							return blkProp2.blkHash, rawBlk, ci, bestHeight, nil
@@ -791,6 +792,12 @@ func TestValidatorStateMachine(t *testing.T) {
 						rawBlk := ktypes.EncodeBlock(blkProp2.blk)
 						bestHeight := blkProp2.height + 10 // TODO: update test when this is used
 						val.blkRequester = func(ctx context.Context, height int64) (types.Hash, []byte, *ktypes.CommitInfo, int64, error) {
+							// The network has no block above blkProp2 yet. A
+							// block for another height doesn't verify, and the
+							// node would fetch it again until the retries run out.
+							if height != blkProp2.height {
+								return zeroHash, nil, nil, 0, types.ErrBlkNotFound
+							}
 							return blkProp2.blkHash, rawBlk, ci, bestHeight, nil
 						}
 						val.doCatchup(context.Background())
