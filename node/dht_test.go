@@ -129,8 +129,8 @@ func TestDHTLookupStoresOnlyKnownPeers(t *testing.T) {
 }
 
 // Provider answers bypass the query filter. State sync uses at most
-// maxSnapshotProviders of them, and the DHT keeps at most maxDHTAddrsPerPeer
-// addresses for each.
+// maxSnapshotProviders of them, with at most maxDHTAddrsPerPeer addresses
+// each, since it stores them permanently.
 func TestDiscoverProvidersLimit(t *testing.T) {
 	flood := fakeAddrInfos(t, 3*maxSnapshotProviders, 3*maxDHTAddrsPerPeer)
 	victim, kad := newFloodedDHT(t, flood, func(attacker, p peer.ID) bool { return p == attacker })
@@ -140,5 +140,11 @@ func TestDiscoverProvidersLimit(t *testing.T) {
 	providers, err := discoverProviders(ctx, snapshotCatalogNS, makeDiscovery(kad))
 	require.NoError(t, err)
 	require.Len(t, providers, maxSnapshotProviders)
-	storedFlood(t, victim, flood)
+	for _, p := range providers {
+		require.Len(t, p.Addrs, maxDHTAddrsPerPeer)
+	}
+
+	// The DHT also stores the providers in the peerstore, for a short time and
+	// with capped addresses. Peer management doesn't admit them.
+	require.NotZero(t, storedFlood(t, victim, flood))
 }

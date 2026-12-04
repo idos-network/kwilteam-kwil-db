@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// maxDHTAddrsPerPeer is the most addresses the DHT stores for a peer
-	// from a lookup answer or provider record, as PEX keeps for a peer.
+	// maxDHTAddrsPerPeer is the most addresses kept for a peer from a DHT
+	// lookup answer or provider record, as PEX keeps for a peer.
 	maxDHTAddrsPerPeer = 8
 	// maxSnapshotProviders is the most snapshot providers one discovery round
 	// uses. State sync stores the addresses of each and asks it for its
@@ -87,6 +87,10 @@ func discoverProviders(ctx context.Context, namespace string, d discovery.Discov
 	}
 	var peers []peer.AddrInfo
 	for p := range peerChan {
+		// The DHT caps only the copy it stores. A provider record from a remote
+		// answer comes through with every address it lists, and state sync
+		// stores these permanently.
+		p.Addrs = p.Addrs[:min(len(p.Addrs), maxDHTAddrsPerPeer)]
 		peers = append(peers, p)
 	}
 	return peers, nil

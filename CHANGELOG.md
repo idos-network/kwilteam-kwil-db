@@ -348,11 +348,12 @@ version 0.10.1). Upstream history before that point isn't listed here.
   - Peer management saves, dials and counts only the peers it admitted: from
     PEX, the address book, validators, bootnodes and persistent peers, and
     peers that connected and are on this chain. Other peerstore entries (DHT
-    answers, snapshot providers) expire on their own.
+    answers, snapshot providers) don't count.
   - DHT lookups query only those peers and connected ones. The DHT keeps at
-    most 8 addresses for a peer from a lookup answer or provider record. State
-    sync uses at most 100 snapshot providers per discovery round (the libp2p
-    default, now set explicitly).
+    most 8 addresses for a peer from a lookup answer or provider record, and
+    they expire on their own. State sync uses at most 100 snapshot providers
+    per discovery round (the libp2p default, now set explicitly) and keeps at
+    most 8 addresses for each.
   - The address book keeps at most 8 addresses per peer, and loading it adds
     at most 1000 discovered peers. Persistent, whitelisted and blacklisted
     entries are always loaded.
