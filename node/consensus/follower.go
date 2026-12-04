@@ -384,6 +384,14 @@ func (ce *ConsensusEngine) commitBlock(ctx context.Context, blk *ktypes.Block, c
 		return nil
 	}
 
+	// The commit info comes from whichever peer announced the block, and only
+	// its votes are signed (block ID and app hash). Check them before rolling
+	// back or halting on it, or any peer that knows the block ID could stop
+	// this node with a made-up app hash or param updates.
+	if err := ce.verifyCommitInfo(ci, blkID); err != nil {
+		return fmt.Errorf("%w: invalid commit info for block %s: %w", errInvalidBlock, blkID, err)
+	}
+
 	// Three different scenarios are possible here:
 	// 1. Sentry node: Execute the block, validate the appHash and commit the block.
 	// 2. Validator:
@@ -418,22 +426,10 @@ func (ce *ConsensusEngine) commitBlock(ctx context.Context, blk *ktypes.Block, c
 		return fmt.Errorf("block %d already processed, duplicate commitBlock %s", oldH, blkID)
 	}
 
-	if !ce.state.blockRes.paramUpdates.Equals(ci.ParamUpdates) { // this is absorbed in apphash anyway, but helps diagnostics
-		haltR := fmt.Sprintf("Incorrect ParamUpdates, halting the node. received: %s, computed: %s", ci.ParamUpdates, ce.state.blockRes.paramUpdates)
+	// The commit info was verified above.
+	if haltR := ce.checkCommitResults(ci); haltR != "" {
 		ce.sendHalt(haltR)
 		return nil
-	}
-
-	if ce.state.blockRes.appHash != ci.AppHash {
-		ce.log.Error("AppState updates: ", ce.stateHashFields()...)
-		haltR := fmt.Sprintf("Incorrect AppHash, halting the node. received: %s, computed: %s", ci.AppHash, ce.state.blockRes.appHash)
-		ce.sendHalt(haltR)
-		return nil
-	}
-
-	if err := ce.acceptCommitInfo(ci, ce.state.blkProp.blkHash); err != nil {
-		ce.log.Error("Error validating commitInfo", "error", err)
-		return err
 	}
 
 	// Commit the block
@@ -448,7 +444,7 @@ func (ce *ConsensusEngine) commitBlock(ctx context.Context, blk *ktypes.Block, c
 // This is used when the acks are not required to be sent back to the leader, essentially in catchup mode.
 func (ce *ConsensusEngine) processAndCommit(ctx context.Context, blk *ktypes.Block, ci *ktypes.CommitInfo, blkID types.Hash, syncing bool) error {
 	if ci == nil {
-		return fmt.Errorf("commitInfo is nil")
+		return fmt.Errorf("%w: commitInfo is nil", errInvalidBlock)
 	}
 
 	if !syncing {
@@ -465,13 +461,13 @@ func (ce *ConsensusEngine) processAndCommit(ctx context.Context, blk *ktypes.Blo
 		// Nothing was executed: clear the guard so that the honest block for
 		// this height (announced or synced later) is not taken as a duplicate.
 		ce.stateInfo.hasBlock.Store(ce.state.lc.height)
-		return err
+		return fmt.Errorf("%w: %w", errInvalidBlock, err)
 	}
 
 	// ensure that the commit info is valid
-	if err := ce.acceptCommitInfo(ci, blkID); err != nil {
+	if err := ce.verifyCommitInfo(ci, blkID); err != nil {
 		ce.stateInfo.hasBlock.Store(ce.state.lc.height)
-		return fmt.Errorf("error validating commitInfo: %w", err)
+		return fmt.Errorf("%w: error validating commitInfo: %w", errInvalidBlock, err)
 	}
 
 	// accept the leader updates here
@@ -496,18 +492,9 @@ func (ce *ConsensusEngine) processAndCommit(ctx context.Context, blk *ktypes.Blo
 		return fmt.Errorf("error executing block: %w", err)
 	}
 
-	if !ce.state.blockRes.paramUpdates.Equals(ci.ParamUpdates) { // this is absorbed in apphash anyway, but helps diagnostics
-		haltR := fmt.Sprintf("processAndCommit: Incorrect ParamUpdates, halting the node. received: %s, computed: %s", ci.ParamUpdates, ce.state.blockRes.paramUpdates)
-		ce.sendHalt(haltR)
-		return errors.New(haltR)
-	}
-
 	// Commit the block if the appHash and commitInfo is valid
-	if ce.state.blockRes.appHash != ci.AppHash {
-		// dump the statehashes from the block processor for debugging
-		ce.log.Error("AppState updates: ", ce.stateHashFields()...)
-
-		haltR := fmt.Sprintf("processAndCommit: AppHash mismatch, halting the node. expected: %s, received: %s", ce.state.blockRes.appHash, ci.AppHash)
+	if haltR := ce.checkCommitResults(ci); haltR != "" {
+		haltR = "processAndCommit: " + haltR
 		ce.sendHalt(haltR)
 		return errors.New(haltR)
 	}
@@ -518,7 +505,14 @@ func (ce *ConsensusEngine) processAndCommit(ctx context.Context, blk *ktypes.Blo
 	return nil
 }
 
-func (ce *ConsensusEngine) acceptCommitInfo(ci *ktypes.CommitInfo, blkID ktypes.Hash) error {
+// errInvalidBlock means that a block or its commit info from the network
+// doesn't verify. Nothing was executed or committed, so the block can be
+// fetched again: it came from a single peer.
+var errInvalidBlock = errors.New("invalid block from the network")
+
+// verifyCommitInfo checks the votes of a commit info, which sign the block ID
+// and the app hash, and the format of its param updates. It changes no state.
+func (ce *ConsensusEngine) verifyCommitInfo(ci *ktypes.CommitInfo, blkID ktypes.Hash) error {
 	if ci == nil {
 		return fmt.Errorf("commitInfo is nil")
 	}
@@ -532,9 +526,38 @@ func (ce *ConsensusEngine) acceptCommitInfo(ci *ktypes.CommitInfo, blkID ktypes.
 		return fmt.Errorf("paramUpdates failed validation: %w", err)
 	}
 
-	ce.state.commitInfo = ci
-
 	return nil
+}
+
+// checkCommitResults compares the result of executing the block with its
+// verified commit info. If the app hashes differ, this node's state diverged
+// from the validators that signed the commit info, and it returns the reason
+// to halt. Otherwise it sets the commit info that is stored with the block.
+//
+// The param and validator updates in a commit info are not signed: the peer
+// that sent it can change them. The app hash covers this node's own param
+// updates, so with a matching app hash the stored commit info takes this
+// node's updates, and different ones from the peer are only logged.
+func (ce *ConsensusEngine) checkCommitResults(ci *ktypes.CommitInfo) (haltReason string) {
+	res := ce.state.blockRes
+	if res.appHash != ci.AppHash {
+		// dump the statehashes from the block processor for debugging
+		ce.log.Error("AppState updates: ", ce.stateHashFields()...)
+		return fmt.Sprintf("AppHash mismatch, halting the node. expected: %s, received: %s", res.appHash, ci.AppHash)
+	}
+
+	if !res.paramUpdates.Equals(ci.ParamUpdates) {
+		ce.log.Warn("Commit info has other param updates than this node computed, storing this node's",
+			"received", ci.ParamUpdates, "computed", res.paramUpdates)
+	}
+
+	ce.state.commitInfo = &ktypes.CommitInfo{
+		AppHash:          ci.AppHash,
+		Votes:            ci.Votes,
+		ParamUpdates:     res.paramUpdates,
+		ValidatorUpdates: res.valUpdates,
+	}
+	return ""
 }
 
 func (ce *ConsensusEngine) verifyVotes(ci *ktypes.CommitInfo, blkID ktypes.Hash) error {

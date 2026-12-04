@@ -318,7 +318,8 @@ func TestProcessBlockProposalNacksBodylessTx(t *testing.T) {
 // A block announcement (commitBlock) with a body-less transaction must return
 // an error and leave the hasBlock guard at the last committed height, so the
 // next block for that height is not dropped as a "duplicate block
-// announcement".
+// announcement". The commit info has no votes, so commitBlock rejects it
+// before it looks at the block.
 func TestBlockAnnouncementRejectsBodylessTx(t *testing.T) {
 	ce, _, _ := bodylessTestEngine(t)
 	blk, _ := bodylessTxBlock(t, ce)
@@ -327,14 +328,13 @@ func TestBlockAnnouncementRejectsBodylessTx(t *testing.T) {
 	ce.role.Store(types.RoleSentry)
 	ce.stateInfo.hasBlock.Store(ce.state.lc.height)
 	err := ce.commitBlock(context.Background(), blk, ci, blk.Hash(), func() {})
-	require.ErrorContains(t, err, "has no body")
+	require.ErrorIs(t, err, errInvalidBlock)
 	require.Equal(t, ce.state.lc.height, ce.stateInfo.hasBlock.Load())
 }
 
 // Block sync (applyBlock) decodes the raw block from a peer and must return
-// an error and leave the hasBlock guard unchanged. The sync loop
-// (replayBlockFromNetwork) still treats that error as fatal, like any other
-// invalid served block.
+// an error and leave the hasBlock guard unchanged. The error is errInvalidBlock,
+// so the sync loops fetch the block again instead of stopping the node.
 func TestBlockSyncRejectsBodylessTx(t *testing.T) {
 	ce, _, _ := bodylessTestEngine(t)
 	blk, raw := bodylessTxBlock(t, ce)
@@ -344,5 +344,6 @@ func TestBlockSyncRejectsBodylessTx(t *testing.T) {
 	ce.stateInfo.hasBlock.Store(ce.state.lc.height)
 	err := ce.applyBlock(context.Background(), raw, ci, blk.Hash())
 	require.ErrorContains(t, err, "has no body")
+	require.ErrorIs(t, err, errInvalidBlock)
 	require.Equal(t, ce.state.lc.height, ce.stateInfo.hasBlock.Load())
 }

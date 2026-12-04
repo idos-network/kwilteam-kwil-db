@@ -1116,7 +1116,7 @@ func (ce *ConsensusEngine) processCurrentBlock(ctx context.Context) error {
 	// Fetch the block at this height and commit it, if it's the right one,
 	// otherwise rollback.
 	height := ce.state.blkProp.height
-	blkHash, rawBlk, ci, err := ce.getBlockWithRetry(ctx, height)
+	blkHash, rawBlk, ci, err := ce.getVerifiedBlock(ctx, height)
 	if err != nil {
 		return err
 	}
@@ -1138,23 +1138,41 @@ func (ce *ConsensusEngine) processCurrentBlock(ctx context.Context) error {
 		return nil
 	}
 
-	if ci.AppHash != ce.state.blockRes.appHash {
-		// halt the node
-		haltReason := fmt.Sprintf("Incorrect AppHash, received: %v, have: %v", ci.AppHash, ce.state.blockRes.appHash)
+	if haltReason := ce.checkCommitResults(ci); haltReason != "" {
 		ce.sendHalt(haltReason)
 		return nil // or an error?
 	}
 
 	// All correct! Commit the block.
-	if err := ce.acceptCommitInfo(ci, blkHash); err != nil {
-		return fmt.Errorf("failed to validate the commit info: height: %d, error: %w", height, err)
-	}
-
 	if err := ce.commit(ctx, false); err != nil {
 		return fmt.Errorf("failed to commit the block: height: %d, error: %w", height, err)
 	}
 
 	return ctx.Err()
+}
+
+// getVerifiedBlock fetches the block at height with a commit info whose votes
+// verify against the current validator set. The block and the commit info come
+// from one peer, so they are checked before this node rolls back or halts on
+// them. A response that doesn't verify is fetched again, up to getBlockReties
+// times.
+func (ce *ConsensusEngine) getVerifiedBlock(ctx context.Context, height int64) (types.Hash, []byte, *ktypes.CommitInfo, error) {
+	invalidRetrier := newBlkBackoff()
+	for {
+		blkHash, rawBlk, ci, err := ce.getBlockWithRetry(ctx, height)
+		if err != nil {
+			return types.Hash{}, nil, nil, err
+		}
+
+		err = ce.verifyCommitInfo(ci, blkHash)
+		if err == nil {
+			return blkHash, rawBlk, ci, nil
+		}
+		err = fmt.Errorf("%w: invalid commit info for block %s: %w", errInvalidBlock, blkHash, err)
+		if err = ce.retryInvalidBlock(ctx, invalidRetrier, height, err); err != nil {
+			return types.Hash{}, nil, nil, err
+		}
+	}
 }
 
 func (ce *ConsensusEngine) sendHalt(reason string) {

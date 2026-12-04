@@ -371,6 +371,38 @@ version 0.10.1). Upstream history before that point isn't listed here.
   got an app hash mismatch and halted, or failed the sync on a bad merkle root.
   Block announcements and statesync already checked this. Block execution and
   the app hash don't change. (#67, CF2-kwil-db-4)
+- A node checks the votes of a commit info from a peer before it halts or
+  rolls back on it, and a block or commit info that doesn't verify no longer
+  stops a syncing node. (#82, CF2-kwil-db-4b)
+  - Block announcements: a validator that had executed the proposal compared
+    the announced app hash and param updates with its own before it checked
+    the votes, and halted on a mismatch. Any peer that knew the proposal's
+    block ID (proposals go to all peers) could halt it with a made-up app hash
+    and no votes. An announcement of another block made it roll back the block
+    it had executed, also before the votes were checked. Now the votes are
+    checked first, and an announcement that fails is logged and ignored.
+  - Validator catch-up checked the votes of the fetched commit info only after
+    it had compared the app hash (and halted) or rolled back. It now checks
+    them first.
+  - Block sync, catch-up and the startup sync stopped the node on any block or
+    commit info from a peer that failed verification. They now log `Invalid
+    block from the network, fetching it again` and fetch the block again, from
+    peers sampled anew, up to 30 times with backoff (up to 30 s), then stop as
+    before.
+  - Param and validator updates in a commit info aren't signed. A node halted
+    when the param updates differed from its own, even with a matching app
+    hash, which covers them. Now it halts only on an app hash mismatch, logs
+    other param updates, and stores its own param and validator updates with
+    the block. The halt reason for an app hash mismatch reads `AppHash
+    mismatch, halting the node. expected: <computed>, received: <commit info>`
+    on every path.
+  - The validator updates of a block were never filled in, so the
+    `validator_updates` of a commit info (block RPC `commit_info`, block
+    announcements) were always empty. Blocks that change the validator set now
+    list the changes there. Nothing reads them to change the validator set.
+
+  Block execution and the app hash don't change: validators can upgrade one at
+  a time.
 - A validator signs an Ack for at most one block per height. Before, when the
   leader sent a different block for the same height with a later timestamp,
   the validator dropped the block it had voted for and voted again, so a
