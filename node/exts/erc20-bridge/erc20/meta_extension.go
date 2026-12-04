@@ -112,8 +112,19 @@ var (
 	runningListenersMu sync.Mutex
 )
 
-// generates a deterministic UUID for the chain and escrow
+// uuidForChainAndEscrow generates a deterministic UUID for the chain and escrow.
+//
+// A valid escrow address is hashed in its EIP-55 checksum form, so every
+// spelling of one address (lowercase, uppercase, checksummed, without 0x) gets
+// the same id. reward_instances is unique on the 20-byte address: with an id
+// per spelling, a second USE of the same escrow got a new id, registered
+// ordered-sync topics in memory and then failed on the unique constraint,
+// leaving the topics behind. The id of an instance created with a checksummed
+// address does not change. Anything else is hashed as given; prepare rejects it.
 func uuidForChainAndEscrow(chain string, escrow string) types.UUID {
+	if ethcommon.IsHexAddress(escrow) {
+		escrow = ethcommon.HexToAddress(escrow).Hex()
+	}
 	return types.NewUUIDV5WithNamespace(rewardExtUUIDNamespace, []byte(chain+escrow))
 }
 
@@ -596,8 +607,8 @@ func init() {
 							// if the instance already exists, it can be in two states:
 							// 1. active: we should return an error
 							// 2. inactive
-							// If inactive, we should check if it is synced. If it is, we should
-							// start the deposit listener. Otherwise, we should get it synced by
+							// If inactive, we activate it with the new period. If it is synced,
+							// we also start the deposit listener. Otherwise, we get it synced by
 							// starting the state poller.
 							if ok {
 								info.mu.RLock()
@@ -652,10 +663,31 @@ func init() {
 									}
 
 									return resultFn([]any{id})
-								} else {
-									defer info.mu.RUnlock()
 								}
-								// do nothing, we will proceed below to start the state poller
+
+								// Not synced yet: activate it like the synced branch does and start
+								// the state poller. The sync resolution then starts the deposit
+								// listener, because the instance is active.
+								err = reuseRewardInstance(ctx.TxContext.Ctx, app, &id, int64(dur.Seconds()))
+								if err != nil {
+									info.mu.RUnlock()
+									return err
+								}
+
+								err = info.startStatePoller()
+								info.mu.RUnlock()
+								if err != nil {
+									return err
+								}
+
+								// Update the cache last: a failed transaction rolls back the
+								// database, not the cache.
+								info.mu.Lock()
+								info.active = true
+								info.DistributionPeriod = int64(dur.Seconds())
+								info.mu.Unlock()
+
+								return resultFn([]any{id})
 							} else {
 								err = evmsync.EventSyncer.RegisterNewTopic(ctx.TxContext.Ctx, db, app.Engine, depositListenerUniqueName(id), depositEventResolutionName)
 								if err != nil {
@@ -706,8 +738,7 @@ func init() {
 							}
 
 							// we wait until here to add it in case there is an error
-							// in RegisterPoll. This only matters if it is new, otherwise
-							// we are just setting the same info in the map again
+							// in RegisterPoll
 							getSingleton().instances.Set(id, info)
 
 							return resultFn([]any{id})
