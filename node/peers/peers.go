@@ -93,6 +93,15 @@ type PeerMan struct {
 	discoverMtx         sync.Mutex       // serializes addPeerAddrs
 	persistentWhitelist map[peer.ID]bool // whitelist to persist
 
+	// admitted holds the peers that PeerMan put in the peerstore itself (PEX,
+	// address book, Allow) or that connected and are on our chain. The
+	// peerstore is shared: the DHT stores lookup answers and provider records
+	// there, and state sync stores snapshot providers. Such peers aren't saved
+	// to the address book, dialed by maintainMinPeers or counted against
+	// maxDiscoveredPeers unless PeerMan admits them.
+	admitMtx sync.Mutex
+	admitted map[peer.ID]struct{}
+
 	// blacklist management
 	blacklistMtx     sync.RWMutex
 	blacklistedPeers map[peer.ID]BlacklistEntry
@@ -166,6 +175,7 @@ func NewPeerMan(cfg *Config) (*PeerMan, error) {
 		cg:                  cfg.ConnGater,
 		idService:           hi.IDService(),
 		persistentWhitelist: make(map[peer.ID]bool),
+		admitted:            make(map[peer.ID]struct{}),
 		blacklistedPeers:    make(map[peer.ID]BlacklistEntry),
 		blacklistConfig:     cfg.BlacklistConfig,
 		log:                 logger,
@@ -511,7 +521,7 @@ func (pm *PeerMan) randomPeerToCrawl() (peer.ID, bool) {
 	// Address book peers if no eligible connected peers.
 	peers = filterPeer(pm.ps.PeersWithAddrs(), pm.h.ID())
 	peers = slices.DeleteFunc(peers, func(p peer.ID) bool {
-		return time.Since(pm.crawlPeerInfos[p].LastCrawl) < recrawlThreshold
+		return !pm.isManaged(p) || time.Since(pm.crawlPeerInfos[p].LastCrawl) < recrawlThreshold
 	})
 	if n := len(peers); n > 0 {
 		i := mrand.IntN(n)
@@ -668,8 +678,9 @@ func (pm *PeerMan) ConnectedPeers() []PeerInfo {
 	return peers
 }
 
-// KnownPeers returns a list of peer info for all known peers (connected or just
-// in peer store).
+// KnownPeers returns a list of peer info for all known peers: connected, or in
+// the peer store and admitted by PeerMan or added explicitly. Peers that only
+// another peerstore writer, such as the DHT, put there are left out.
 func (pm *PeerMan) KnownPeers() (all, connected, disconnected []PeerInfo) {
 	// connected peers first
 	peers := pm.ConnectedPeers()
@@ -686,6 +697,9 @@ func (pm *PeerMan) KnownPeers() (all, connected, disconnected []PeerInfo) {
 		}
 		if connectedPeers[peerID] {
 			continue // it is connected
+		}
+		if !pm.isManaged(peerID) {
+			continue // stored by another writer, e.g. a DHT lookup answer
 		}
 		peerInfo, err := pm.peerInfo(peerID)
 		if err != nil {
@@ -804,8 +818,10 @@ func (pm *PeerMan) savePeers() error {
 		}
 
 		persistentPeerList[i] = PersistentPeerInfo{
-			NodeID:      nodeID,
-			Addrs:       peerInfo.Addrs,
+			NodeID: nodeID,
+			// A connected peer can put any number of its own addresses in the
+			// peerstore (identify, DHT provider records). Keep as many as PEX does.
+			Addrs:       peerInfo.Addrs[:min(len(peerInfo.Addrs), maxAddrsPerPeer)],
 			Protos:      peerInfo.Protos,
 			Whitelisted: pm.persistentWhitelist[peerInfo.ID],
 			Blacklisted: blacklistEntry,
@@ -818,6 +834,7 @@ func (pm *PeerMan) savePeers() error {
 }
 
 func (pm *PeerMan) removePeer(pid peer.ID) {
+	pm.unadmit(pid)
 	pm.ps.RemovePeer(pid)
 	pm.ps.ClearAddrs(pid)
 	for _, conn := range pm.h.Network().ConnsToPeer(pid) {
@@ -869,7 +886,7 @@ func (pm *PeerMan) loadAddrBook() (int, error) {
 		return 0, fmt.Errorf("failed to load address book %s", pm.addrBook)
 	}
 
-	var count int
+	var count, discovered, skipped int
 	for _, pInfo := range peerList {
 		peerID, err := nodeIDToPeerID(pInfo.NodeID)
 		if err != nil {
@@ -908,10 +925,24 @@ func (pm *PeerMan) loadAddrBook() (int, error) {
 			}
 		}
 
+		// The address book of an older version may hold every peer the DHT
+		// ever put in the peerstore. Load it with the limits PEX applies.
+		// Blacklisted entries are kept so their blacklist is saved again.
+		pm.blacklistMtx.RLock()
+		_, blacklisted := pm.blacklistedPeers[peerID]
+		pm.blacklistMtx.RUnlock()
+		if !blacklisted && !pm.isExplicitPeer(peerID) {
+			if discovered >= maxDiscoveredPeers {
+				skipped++
+				continue
+			}
+			discovered++
+		}
+
 		peerInfo := PeerInfo{
 			AddrInfo: AddrInfo{
 				ID:    peerID,
-				Addrs: pInfo.Addrs,
+				Addrs: pInfo.Addrs[:min(len(pInfo.Addrs), maxAddrsPerPeer)],
 			},
 			Protos: pInfo.Protos,
 		}
@@ -921,18 +952,22 @@ func (pm *PeerMan) loadAddrBook() (int, error) {
 			count++
 		}
 	}
+	if skipped > 0 {
+		pm.log.Warnf("Address book has more than %d discovered peers, skipped %d", maxDiscoveredPeers, skipped)
+	}
 
 	return count, nil
 }
 
-// addPeer adds a peer to the peerstore and returns if a new address was added
-// for the peer. This does not check peer whitelist in private mode.
+// addPeer adds a peer to the peerstore, admits it, and returns if a new address
+// was added for the peer. This does not check peer whitelist in private mode.
 func (pm *PeerMan) addPeer(pInfo PeerInfo, ttl time.Duration) bool {
 	nodeID, err := nodeIDFromPeerID(pInfo.ID)
 	if err != nil {
 		pm.log.Errorln("Unsupported peer ID %v", pInfo.ID)
 		return false
 	}
+	pm.admit(pInfo.ID)
 
 	var addrCount int
 
@@ -965,7 +1000,13 @@ func (pm *PeerMan) Connect(ctx context.Context, info AddrInfo) error {
 // being trimmed by the connection manager.
 const persistentPeerTag = "kwil-persistent"
 
+// allowedPeerTag protects connections to peers added with Allow (validators and
+// bootnodes) from being trimmed by the connection manager.
+const allowedPeerTag = "kwil-allowed"
+
 func (pm *PeerMan) Allow(p peer.ID) {
+	pm.admit(p)
+	pm.h.ConnManager().Protect(p, allowedPeerTag)
 	pm.cg.Allow(p)
 }
 
@@ -973,6 +1014,7 @@ func (pm *PeerMan) AllowPersistent(p peer.ID) {
 	pm.wlMtx.Lock()
 	pm.persistentWhitelist[p] = true
 	pm.wlMtx.Unlock()
+	pm.admit(p)
 	pm.h.ConnManager().Protect(p, persistentPeerTag)
 	if err := pm.savePeers(); err != nil {
 		pm.log.Errorf("failed to save address book: %v", err)
@@ -985,6 +1027,7 @@ func (pm *PeerMan) Disallow(p peer.ID) {
 	delete(pm.persistentWhitelist, p)
 	pm.wlMtx.Unlock()
 	pm.h.ConnManager().Unprotect(p, persistentPeerTag)
+	pm.h.ConnManager().Unprotect(p, allowedPeerTag)
 	if pm.cg.Disallow(p) {
 		// Disconnect the peer if it is connected
 		pm.log.Infof("Removing disallowed peer %s (%v)", peerIDStringer(p), p)
@@ -1019,11 +1062,62 @@ func (pm *PeerMan) isExplicitPeer(p peer.ID) bool {
 	return persistent || pm.cg.IsWhitelisted(p)
 }
 
+func (pm *PeerMan) admit(p peer.ID) {
+	pm.admitMtx.Lock()
+	pm.admitted[p] = struct{}{}
+	pm.admitMtx.Unlock()
+}
+
+func (pm *PeerMan) unadmit(p peer.ID) {
+	pm.admitMtx.Lock()
+	delete(pm.admitted, p)
+	pm.admitMtx.Unlock()
+}
+
+func (pm *PeerMan) isAdmitted(p peer.ID) bool {
+	pm.admitMtx.Lock()
+	defer pm.admitMtx.Unlock()
+	_, ok := pm.admitted[p]
+	return ok
+}
+
+// isManaged reports whether PeerMan saves, dials and serves p from the
+// peerstore: p was admitted or added explicitly.
+func (pm *PeerMan) isManaged(p peer.ID) bool {
+	return pm.isAdmitted(p) || pm.isExplicitPeer(p)
+}
+
+// IsKnown reports whether p is connected, admitted or added explicitly. The DHT
+// queries only such peers, so it doesn't store or dial the peers that a remote
+// node lists in a lookup answer.
+func (pm *PeerMan) IsKnown(p peer.ID) bool {
+	return pm.h.Network().Connectedness(p) == network.Connected || pm.isManaged(p)
+}
+
+// numAdmittedWithAddrs returns the number of admitted peers that have
+// addresses in the peerstore. It forgets admitted peers whose addresses
+// expired and that aren't connected.
+func (pm *PeerMan) numAdmittedWithAddrs() int {
+	pm.admitMtx.Lock()
+	defer pm.admitMtx.Unlock()
+	var n int
+	for p := range pm.admitted {
+		if len(pm.ps.Addrs(p)) > 0 {
+			n++
+		} else if pm.h.Network().Connectedness(p) != network.Connected {
+			delete(pm.admitted, p)
+		}
+	}
+	return n
+}
+
 // addPeerAddrs adds a discovered peer to the local peer store. The peer comes
 // from PEX, so it's untrusted: it's skipped if the gater doesn't allow it
 // (whitelist in private mode, blacklist), at most maxAddrsPerPeer addresses
 // are kept for it, and a new peer that wasn't added explicitly is skipped once
-// the peerstore holds maxDiscoveredPeers peers with addresses.
+// maxDiscoveredPeers admitted peers have addresses. A peer is new unless it
+// was admitted and still has addresses: addresses the DHT stored for it don't
+// count.
 func (pm *PeerMan) addPeerAddrs(p peer.AddrInfo) (added bool) {
 	if !pm.cg.IsAllowed(p.ID) {
 		return false
@@ -1036,7 +1130,8 @@ func (pm *PeerMan) addPeerAddrs(p peer.AddrInfo) (added bool) {
 	defer pm.discoverMtx.Unlock()
 
 	known := pm.ps.Addrs(p.ID)
-	if len(known) == 0 && !explicit && len(pm.ps.PeersWithAddrs()) >= maxDiscoveredPeers {
+	isNew := len(known) == 0 || !pm.isAdmitted(p.ID)
+	if isNew && !explicit && pm.numAdmittedWithAddrs() >= maxDiscoveredPeers {
 		pm.log.Debugf("Peerstore full (%d peers), skipping discovered peer %v", maxDiscoveredPeers, peerIDStringer(p.ID))
 		return false
 	}
@@ -1051,6 +1146,9 @@ func (pm *PeerMan) addPeerAddrs(p peer.AddrInfo) (added bool) {
 		}
 	}
 	if len(addrs) == 0 {
+		if len(known) > 0 {
+			pm.admit(p.ID) // PEX lists it at addresses the DHT already stored
+		}
 		return false
 	}
 
@@ -1149,13 +1247,18 @@ func (pm *PeerMan) Connected(net network.Network, conn network.Conn) {
 			// pm.log.Info("hanging up on crawler")
 			// pm.removePeer(peerID)
 		} else { // normal host
+			lame := false
 			for _, protoID := range pm.requiredProtocols {
 				if !slices.Contains(supportedProtos, protoID) {
 					pm.log.Warnf("Peer %v does not support required protocol: %v", peerIDStringer(peerID), protoID)
 					pm.h.ConnManager().TagPeer(peerID, "lame", -1) // prune first
 					pm.ps.ClearAddrs(peerID)                       // don't advertise them to others
+					lame = true
 					break
 				}
+			}
+			if !lame {
+				pm.admit(peerID) // a peer on our chain, keep it after it disconnects
 			}
 		}
 	}()
@@ -1328,6 +1431,8 @@ func (pm *PeerMan) removeOldPeers() {
 		// Clean up expired blacklist entries
 		pm.cleanupExpiredBlacklist()
 
+		pm.numAdmittedWithAddrs() // forget admitted peers whose addresses expired
+
 		now := time.Now()
 		func() {
 			pm.mtx.Lock()
@@ -1343,6 +1448,7 @@ func (pm *PeerMan) removeOldPeers() {
 					// a seeder needs to periodically recheck though...
 
 					pm.ps.RemovePeer(peerID)
+					pm.unadmit(peerID)
 					delete(pm.disconnects, peerID) // Remove from tracking map
 					pm.log.Infof("Removed peer %s last connected %v ago", peerIDStringer(peerID), time.Since(disconnectTime))
 				}
