@@ -37,10 +37,10 @@ func fakePeers(t *testing.T, n, nAddrs int) []PeerInfo {
 	return peers
 }
 
-// TestCrawlMaliciousPEXResponse is the CO48-97 scenario: a peer answers a PEX
-// request with 8000 peers (well under the 1 MB read limit) and one more with
-// many addresses. The crawling node must keep at most maxPEXPeers of them, with
-// at most maxAddrsPerPeer addresses each.
+// In TestCrawlMaliciousPEXResponse a peer answers a PEX request with 8000
+// peers (well under the 1 MB read limit) and one more with many addresses.
+// The crawling node must keep at most maxPEXPeers of them, with at most
+// maxAddrsPerPeer addresses each.
 func TestCrawlMaliciousPEXResponse(t *testing.T) {
 	hosts, mn := makeTestHosts(t, 2)
 	victim, attacker := hosts[0], hosts[1]

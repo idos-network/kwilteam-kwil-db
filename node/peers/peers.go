@@ -98,7 +98,7 @@ type PeerMan struct {
 	// peerstore is shared: the DHT stores lookup answers and provider records
 	// there, and state sync stores snapshot providers. Such peers aren't saved
 	// to the address book, dialed by maintainMinPeers or counted against
-	// maxDiscoveredPeers unless PeerMan admits them (CO48-97b).
+	// maxDiscoveredPeers unless PeerMan admits them.
 	admitMtx sync.Mutex
 	admitted map[peer.ID]struct{}
 
@@ -699,7 +699,7 @@ func (pm *PeerMan) KnownPeers() (all, connected, disconnected []PeerInfo) {
 			continue // it is connected
 		}
 		if !pm.isManaged(peerID) {
-			continue // e.g. a DHT lookup answer (CO48-97b)
+			continue // stored by another writer, e.g. a DHT lookup answer
 		}
 		peerInfo, err := pm.peerInfo(peerID)
 		if err != nil {
@@ -1089,7 +1089,7 @@ func (pm *PeerMan) isManaged(p peer.ID) bool {
 
 // IsKnown reports whether p is connected, admitted or added explicitly. The DHT
 // queries only such peers, so it doesn't store or dial the peers that a remote
-// node lists in a lookup answer (CO48-97b).
+// node lists in a lookup answer.
 func (pm *PeerMan) IsKnown(p peer.ID) bool {
 	return pm.h.Network().Connectedness(p) == network.Connected || pm.isManaged(p)
 }

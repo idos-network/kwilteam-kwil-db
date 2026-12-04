@@ -21,7 +21,7 @@ const (
 
 // Limits on what PEX accepts from a remote peer. A peer list is untrusted
 // input: without these, one response of under 1 MB could put thousands of
-// attacker-chosen peer IDs and addresses in the peerstore (CO48-97).
+// attacker-chosen peer IDs and addresses in the peerstore.
 const (
 	// maxPEXPeers is the most peers a PEX response may carry. A node sends at
 	// most this many of its connected peers, and a receiver ignores the rest.
@@ -31,8 +31,7 @@ const (
 	// maxDiscoveredPeers is the number of admitted peers with addresses above
 	// which no new discovered peer is added, and the number of discovered
 	// peers loaded from the address book. Persistent and whitelisted peers are
-	// added regardless. Peers that the DHT put in the peerstore don't count
-	// (CO48-97b).
+	// added regardless. Peers that the DHT put in the peerstore don't count.
 	maxDiscoveredPeers = 1000
 )
 

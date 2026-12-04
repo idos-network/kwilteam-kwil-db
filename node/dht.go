@@ -38,7 +38,7 @@ const (
 // makeDHT creates and bootstraps the DHT. If isKnown is not nil, lookups query
 // only the peers for which it returns true. A remote node's lookup answer can
 // list any number of peers at any addresses. The DHT stores the addresses of
-// every peer it queries in the shared peerstore and dials them (CO48-97b).
+// every peer it queries in the shared peerstore and dials them.
 func makeDHT(ctx context.Context, h host.Host, peers []peer.AddrInfo, mode dht.ModeOpt, pex bool,
 	isKnown func(peer.ID) bool) (*dht.IpfsDHT, error) {
 	// Create a DHT

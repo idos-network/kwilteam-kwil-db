@@ -105,9 +105,9 @@ func storedFlood(t *testing.T, h host.Host, flood []peer.AddrInfo) int {
 	return stored
 }
 
-// TestDHTLookupStoresOnlyKnownPeers is the CO48-97b scenario: a connected node
-// answers DHT lookups with thousands of peers at attacker-chosen addresses.
-// The DHT must not store or query them unless PeerMan knows them.
+// In TestDHTLookupStoresOnlyKnownPeers a connected node answers DHT lookups
+// with thousands of peers at attacker-chosen addresses. The DHT must not store
+// or query them unless PeerMan knows them.
 func TestDHTLookupStoresOnlyKnownPeers(t *testing.T) {
 	flood := fakeAddrInfos(t, 2000, 3*maxDHTAddrsPerPeer)
 

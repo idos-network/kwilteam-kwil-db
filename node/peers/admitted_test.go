@@ -18,10 +18,10 @@ import (
 	"github.com/trufnetwork/kwil-db/config"
 )
 
-// TestForeignPeerstoreEntriesIgnored is the CO48-97b scenario: the DHT stores
-// the peers of a remote lookup answer in the shared peerstore, past the PEX
-// limits. PeerMan must not save them to the address book, offer them for
-// dialing, or count them against maxDiscoveredPeers.
+// In TestForeignPeerstoreEntriesIgnored the DHT stores the peers of a remote
+// lookup answer in the shared peerstore, past the PEX limits. PeerMan must not
+// save them to the address book, offer them for dialing, or count them against
+// maxDiscoveredPeers.
 func TestForeignPeerstoreEntriesIgnored(t *testing.T) {
 	pm := newLimitsTestPeerMan(t, nil)
 
