@@ -94,16 +94,12 @@ func (ce *ConsensusEngine) replayBlockFromNetwork(ctx context.Context) error {
 	tI := t0
 
 	var cnt int64 // count the number of blocks synced since last log
+	invalidRetrier := newBlkBackoff()
 
 	ce.log.Info("Starting block sync...", "height", startHeight-1) // -1 to agree with "from" in progress log, which is half open: (start,end]
 SYNC:
 	for {
-		retrier := &backoff.Backoff{
-			Min:    250 * time.Millisecond,
-			Max:    30 * time.Second,
-			Factor: 2,
-			Jitter: true,
-		}
+		retrier := newBlkBackoff()
 
 		var blkID ktypes.Hash
 		var rawBlk []byte
@@ -146,9 +142,16 @@ SYNC:
 		}
 
 		err := ce.applyBlock(ctx, rawBlk, ci, blkID) // fatal
+		if errors.Is(err, errInvalidBlock) {
+			err = ce.retryInvalidBlock(ctx, invalidRetrier, height, err)
+			if err == nil {
+				continue // fetch the same height again
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("failed to apply block at height: %d: error: %w", height, err)
 		}
+		invalidRetrier.Reset()
 
 		cnt++
 		if height%100 == 0 && height > 0 {
@@ -186,13 +189,41 @@ func (ce *ConsensusEngine) syncBlocksUntilHeight(ctx context.Context, startHeigh
 // syncBlockWithRetry fetches the specified block from the network, retrying a
 // certain number of times (getBlockReties) until the block is successfully
 // retrieved from the network. It then applies (executes and commits) the block.
+// A block that doesn't verify is fetched again, up to getBlockReties times.
 func (ce *ConsensusEngine) syncBlockWithRetry(ctx context.Context, height int64) error {
-	blkID, rawBlk, ci, err := ce.getBlockWithRetry(ctx, height)
-	if err != nil {
-		return fmt.Errorf("failed to get block from the network: %w", err)
-	}
+	invalidRetrier := newBlkBackoff()
+	for {
+		blkID, rawBlk, ci, err := ce.getBlockWithRetry(ctx, height)
+		if err != nil {
+			return fmt.Errorf("failed to get block from the network: %w", err)
+		}
 
-	return ce.applyBlock(ctx, rawBlk, ci, blkID)
+		err = ce.applyBlock(ctx, rawBlk, ci, blkID)
+		if !errors.Is(err, errInvalidBlock) {
+			return err
+		}
+		if err = ce.retryInvalidBlock(ctx, invalidRetrier, height, err); err != nil {
+			return err
+		}
+	}
+}
+
+// retryInvalidBlock is called after a block or commit info from the network
+// failed verification (errInvalidBlock). One peer sent it and nothing was
+// executed, so the caller fetches the block again, from peers sampled anew.
+// It waits the next backoff and returns nil, or returns err once retrier has
+// made getBlockReties attempts.
+func (ce *ConsensusEngine) retryInvalidBlock(ctx context.Context, retrier *backoff.Backoff, height int64, err error) error {
+	if retrier.Attempt() >= getBlockReties {
+		return err
+	}
+	ce.log.Warn("Invalid block from the network, fetching it again", "height", height, "error", err)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(retrier.Duration()):
+		return nil
+	}
 }
 
 // syncBlock fetches the specified block from the network
@@ -211,7 +242,7 @@ func (ce *ConsensusEngine) applyBlock(ctx context.Context, rawBlk []byte, ci *kt
 
 	blk, err := ktypes.DecodeBlock(rawBlk)
 	if err != nil {
-		return fmt.Errorf("failed to decode block: %w", err)
+		return fmt.Errorf("%w: failed to decode block: %w", errInvalidBlock, err)
 	}
 
 	if err := ce.processAndCommit(ctx, blk, ci, blkID, true); err != nil {
@@ -222,6 +253,15 @@ func (ce *ConsensusEngine) applyBlock(ctx context.Context, rawBlk []byte, ci *kt
 }
 
 const getBlockReties = 30 // what else are we going to do, shutdown the node because of a network outage?
+
+func newBlkBackoff() *backoff.Backoff {
+	return &backoff.Backoff{
+		Min:    250 * time.Millisecond,
+		Max:    30 * time.Second,
+		Factor: 2,
+		Jitter: true,
+	}
+}
 
 func (ce *ConsensusEngine) getBlockWithRetry(ctx context.Context, height int64) (blkID types.Hash, rawBlk []byte, ci *ktypes.CommitInfo, err error) {
 	err = blkRetrier(ctx, getBlockReties, func() error { // until no error or ErrBlkNotFound
@@ -236,12 +276,7 @@ func (ce *ConsensusEngine) getBlockWithRetry(ctx context.Context, height int64) 
 // the max retries, (3) the function returns either types.ErrBlkNotFound or
 // types.ErrPeersNotFound, or (4) the context is canceled.
 func blkRetrier(ctx context.Context, maxRetries int64, fn func() error) error {
-	retrier := &backoff.Backoff{
-		Min:    250 * time.Millisecond,
-		Max:    30 * time.Second,
-		Factor: 2,
-		Jitter: true,
-	}
+	retrier := newBlkBackoff()
 
 	for {
 		err := fn()
