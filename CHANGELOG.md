@@ -350,7 +350,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
   the app hash don't change. (#67, CF2-kwil-db-4)
 - A node checks the votes of a commit info from a peer before it halts or
   rolls back on it, and a block or commit info that doesn't verify no longer
-  stops a syncing node. (#81, CF2-kwil-db-4b)
+  stops a syncing node. (#82, CF2-kwil-db-4b)
   - Block announcements: a validator that had executed the proposal compared
     the announced app hash and param updates with its own before it checked
     the votes, and halted on a mismatch. Any peer that knew the proposal's
