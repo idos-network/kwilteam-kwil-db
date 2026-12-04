@@ -314,6 +314,30 @@ version 0.10.1). Upstream history before that point isn't listed here.
   Block execution and the app hash don't change. `task test:unit` now also
   runs the user service tests that read `kwil_test_db` through the erc20 test
   shims (`kwiltest` tag); CI didn't run them before.
+- The ERC-20 bridge derives the ID of a reward instance from the escrow address
+  in its EIP-55 checksum form (#83, CO48-31). The ID hashed the `escrow` string
+  as given, while `reward_instances` is unique on the 20-byte address. A `USE
+  erc20` for an existing escrow spelled in another case (lowercase, for
+  example) got a new ID, missed the existing instance, registered two
+  ordered-sync topics and then failed on the unique constraint. The
+  transaction rolled back the topic rows but not the in-memory topic cache,
+  which kept them until the node restarted. Now every spelling of one address
+  maps to one ID and takes the existing-instance path. Strings that aren't
+  addresses are hashed as before, and `USE` rejects them.
+- A `USE erc20` of an inactive instance that hasn't synced yet activates it, as
+  it already did for a synced one (#83). It started the state poller but left
+  the instance inactive in the database and in memory, and dropped the new
+  `distribution_period`. Once the instance synced, the deposit listener didn't
+  start, bridge calls were refused until another `USE`, and a later `UNUSE`
+  left the poller running.
+
+  Both entries change block execution for such `USE` statements only, with no
+  activation height: upgrade all validators at the same time. IDs of instances
+  created with a checksummed escrow don't change; an instance created with
+  another spelling would get a new ID, and its alias would point at a missing
+  row. On idOS networks every escrow comes from `idos-schema`'s
+  `schema_addons_*.sql` files, all checksummed, and none was disabled and used
+  again, so replaying blocks from before the upgrade gives the same app hash.
 
 ### Security
 
