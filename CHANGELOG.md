@@ -113,6 +113,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ### Fixed
 
+- The migration listener reads and deletes all stored changeset chunks
+  when the new chain uses a different chunk size. The last bytes are
+  emitted once. (FAB-20, #91)
 - The interpreter's statement cache reuses a prepared statement only while its
   variables have the same types, and a transaction no longer runs a form of a
   statement that a read-only call prepared (#74, IDOS-1). The cache was keyed
