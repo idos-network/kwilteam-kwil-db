@@ -137,13 +137,18 @@ func (ml *migrationListener) retrieveChangesets(ctx context.Context) error {
 		if err != nil {
 			continue // Should we return err here?
 		}
-		btsReceived := int64(0)
+		if numChunks != int64(len(chunkSizes)) {
+			return errors.New("changeset chunk count does not match sizes")
+		}
+		var changesetSize int64
 
 		ml.logger.Info("received changeset metadata", "height", ml.currentHeight, "numChunks", numChunks, "chunkSizes", chunkSizes)
 
 		wg := sync.WaitGroup{}
 		errChan := make(chan error, numChunks)
 		for i := range numChunks {
+			// Each worker checks its chunk against this size before we emit events.
+			changesetSize += chunkSizes[i]
 			wg.Add(1)
 			go func(chunkIdx int64) {
 				defer wg.Done()
@@ -162,8 +167,6 @@ func (ml *migrationListener) retrieveChangesets(ctx context.Context) error {
 						return
 					}
 
-					btsReceived += int64(len(cs))
-					wg.Done()
 					return
 				}
 
@@ -184,8 +187,6 @@ func (ml *migrationListener) retrieveChangesets(ctx context.Context) error {
 					errChan <- err
 					return
 				}
-
-				btsReceived += int64(len(cs))
 			}(i)
 		}
 
@@ -204,7 +205,7 @@ func (ml *migrationListener) retrieveChangesets(ctx context.Context) error {
 		}
 
 		// Add the changeset migration event to the event store for voting
-		if err = ml.addChangesetEvent(ctx, ml.currentHeight, numChunks, btsReceived); err != nil {
+		if err = ml.addChangesetEvent(ctx, ml.currentHeight, numChunks, changesetSize); err != nil {
 			return err
 		}
 
@@ -251,7 +252,7 @@ func (ml *migrationListener) addChangesetEvent(ctx context.Context, height uint6
 	}
 
 	// reader to read the changeset chunks according to adjusted chunk size
-	reader := newChunkReader(height, totalChunks)
+	reader := newChunkReader(height, numChunks)
 
 	if numChunks == 0 && height == ml.config.EndHeight {
 		// Add the changeset migration event for the end height even if it is empty
@@ -278,7 +279,7 @@ func (ml *migrationListener) addChangesetEvent(ctx context.Context, height uint6
 	}
 
 	// delete the changeset chunks from the event store
-	for i := range totalChunks {
+	for i := range numChunks {
 		if err = deleteChangesetChunk(ctx, ml.eventStore, height, uint64(i)); err != nil {
 			return err
 		}
@@ -331,7 +332,8 @@ func newChunkReader(height uint64, totalChunks int64) *chunkReader {
 func (r *chunkReader) Read(ctx context.Context, eventStore listeners.EventStore, numBytesToRead int) ([]byte, error) {
 	for len(r.data) < numBytesToRead {
 		if r.chunkIdx >= uint64(r.totalChunks) {
-			return r.data, nil // no more chunks to read
+			numBytesToRead = len(r.data)
+			break
 		}
 
 		bts, err := getChangesetChunk(ctx, eventStore, r.height, r.chunkIdx)
