@@ -427,6 +427,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
   Block execution and the app hash don't change: validators can upgrade one at
   a time.
+- Changeset decoders check lengths and column counts before allocating
+  memory and accept deletes with an empty new tuple. (CO48-67, #89)
 - A validator signs an Ack for at most one block per height. Before, when the
   leader sent a different block for the same height with a later timestamp,
   the validator dropped the block it had voted for and voted again, so a

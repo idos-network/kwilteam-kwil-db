@@ -59,11 +59,12 @@ func (c *DataType) UnmarshalBinary(data []byte) error {
 		return fmt.Errorf("invalid tuple data, unknown version %d", ver)
 	}
 	offset := 2
-	nameLen := int(binary.BigEndian.Uint32(data[offset:]))
+	nameSize := binary.BigEndian.Uint32(data[offset:])
 	offset += 4
-	if len(data) < offset+nameLen+1+2*2 {
+	if uint64(nameSize)+1+2*2 > uint64(len(data)-offset) {
 		return fmt.Errorf("invalid data length: %d", len(data))
 	}
+	nameLen := int(nameSize)
 	c.Name = string(data[offset : offset+nameLen])
 	offset += nameLen
 
