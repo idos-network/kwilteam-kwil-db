@@ -725,7 +725,7 @@ func TestApplyUpdatesNoopAndToast(t *testing.T) {
 		db := &recordExec{}
 		require.NoError(t, ce.applyUpdates(context.Background(), db, rel))
 		assert.Equal(t, 1, db.calls)
-		assert.Equal(t, "UPDATE ds_x.user_attributes SET value = $1 WHERE id = $2 AND value IS NULL", db.stmt)
+		assert.Equal(t, `UPDATE "ds_x"."user_attributes" SET "value" = $1 WHERE "id" = $2 AND "value" IS NULL`, db.stmt)
 		assert.Equal(t, []any{"next", "id-1"}, db.args)
 	})
 }
