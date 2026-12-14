@@ -2,13 +2,36 @@ package utils
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/trufnetwork/kwil-db/app/shared"
 )
+
+func TestGenerateKeyOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	export := func(flag string) error {
+		cmd := generateKeyCmd()
+		cmd.SetArgs([]string{flag, path})
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		require.NoError(t, cmd.Execute())
+		return shared.CmdCtxErr(cmd)
+	}
+	require.NoError(t, export("--out"))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, int64(65), info.Size()) // 32 hex-encoded bytes and a newline
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+	require.ErrorIs(t, export("-o"), os.ErrExist)
+}
 
 func TestPrivateKeyFile(t *testing.T) {
 	dir := t.TempDir()

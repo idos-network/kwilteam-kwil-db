@@ -345,7 +345,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
   and refuses to overwrite an existing path. For earlier exports, verify the
   file and its owner, then run `chmod 600 <key-file>` on Unix. Rotate keys
   that may have been exposed. A failed write may leave a partial file. Use
-  a fresh path for the next export. (CO48-95)
+  a fresh path for the next export. See the [permission check for earlier
+  exports](contrib/scripts/key-permissions/README.md). (CO48-95)
 - Admin RPC passwords require HTTPS outside Unix sockets and literal loopback
   IP addresses. For example, use `127.0.0.1` instead of `localhost` with
   a password over HTTP. TLS files require an explicit `https://` address.
