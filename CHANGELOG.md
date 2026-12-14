@@ -353,6 +353,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
     explicitly (persistent, whitelisted, validator or bootnode peers).
   - Discovered peers go through the connection gater again: in private mode
     only whitelisted peers are stored, and blacklisted peers never are.
+- Admin passwords over TCP now require HTTPS or a literal loopback IP.
+  Use `https://` with TLS files. Unix sockets still work. Admin RPC no
+  longer follows redirects. (FAB-17, #87)
 - The libp2p connection manager is on. With `low = max(60, 2 ×
   target_connections)`, it trims connections above `low + 40` down to `low`.
   It drops crawlers and peers without the required protocols first, and never
