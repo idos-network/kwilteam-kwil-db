@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/big"
 	"time"
 
@@ -306,7 +307,9 @@ func applyChangeset(ctx context.Context, app *common.App, db sql.TxMaker, height
 				return err
 			}
 
-			// apply the changeset entry
+			if uint64(ce.RelationIdx) >= uint64(len(relations)) {
+				return fmt.Errorf("invalid relation index %d for %d relations at height %d", ce.RelationIdx, len(relations), height)
+			}
 			if err = ce.ApplyChangesetEntry(ctx, tx, relations[ce.RelationIdx]); err != nil {
 				return err
 			}

@@ -341,6 +341,17 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ### Security
 
+- The CLI creates a new private key file with owner-only permissions on Unix
+  and refuses to overwrite an existing path. Review permissions on existing
+  key files. A failed write may leave a partial file. Use a fresh path for
+  the next export. (CO48-95)
+- Admin RPC passwords require HTTPS outside Unix sockets and literal loopback
+  IP addresses. For example, use `127.0.0.1` instead of `localhost` with
+  a password over HTTP. TLS files require an explicit `https://` address.
+  Supply the server's final base URL without `/rpc/v1`. The client appends
+  that path, refuses redirects and rejects URL userinfo. (FAB-17)
+- Migration changesets that reference an unknown relation now return an error
+  and roll back the transaction instead of panicking. (CO48-68)
 - Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
   one response of under 1 MB added thousands of attacker-chosen peers.
   (CO48-97, #65)

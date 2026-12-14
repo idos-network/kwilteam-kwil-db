@@ -3,6 +3,8 @@ package utils
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -68,7 +70,7 @@ func generateKeyCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&out, "out", "o", "", "Output file for the generated key pair.")
+	cmd.Flags().StringVarP(&out, "out", "o", "", "New file for the private key. The path must not already exist.")
 
 	return cmd
 }
@@ -115,12 +117,22 @@ func (p *privateKeyRes) MarshalText() (text []byte, err error) {
 	return bts, nil
 }
 
-// writeToFile exands the path and writes the private key to the file.
+// writeToFile creates a private key file without replacing an existing key
+// or reusing an existing file's permissions.
 func writeToFile(path string, data []byte) (string, error) {
 	path, err := helpers.ExpandPath(path)
 	if err != nil {
 		return "", err
 	}
 
-	return path, os.WriteFile(path, data, 0644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	return path, writeKeyAndClose(f, data)
+}
+
+func writeKeyAndClose(f io.WriteCloser, data []byte) error {
+	_, err := f.Write(data)
+	return errors.Join(err, f.Close())
 }

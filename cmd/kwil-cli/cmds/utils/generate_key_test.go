@@ -1,0 +1,79 @@
+package utils
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestPrivateKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "key")
+	data := []byte("fixture\n")
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	relative, err := filepath.Rel(cwd, path)
+	require.NoError(t, err)
+	full, err := writeToFile(relative, data)
+	require.NoError(t, err)
+	require.Equal(t, path, full)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+
+	_, err = writeToFile(path, []byte("replacement"))
+	require.ErrorIs(t, err, os.ErrExist)
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.Symlink(path, link))
+		_, err = writeToFile(link, []byte("replacement"))
+		require.ErrorIs(t, err, os.ErrExist)
+	}
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+
+	_, err = writeToFile(filepath.Join(dir, "missing", "key"), data)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+type keyFileStub struct {
+	writeErr, closeErr error
+	closed             bool
+}
+
+func (f *keyFileStub) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	return len(p), nil
+}
+
+func (f *keyFileStub) Close() error {
+	f.closed = true
+	return f.closeErr
+}
+
+func TestKeyFileErrors(t *testing.T) {
+	writeErr, closeErr := errors.New("write failure"), errors.New("close failure")
+	for _, file := range []*keyFileStub{
+		{writeErr: writeErr},
+		{closeErr: closeErr},
+		{writeErr: writeErr, closeErr: closeErr},
+	} {
+		err := writeKeyAndClose(file, []byte("fixture"))
+		require.True(t, file.closed)
+		if file.writeErr != nil {
+			require.ErrorIs(t, err, writeErr)
+		}
+		if file.closeErr != nil {
+			require.ErrorIs(t, err, closeErr)
+		}
+	}
+}
