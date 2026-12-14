@@ -3,6 +3,8 @@ package utils
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -44,7 +46,7 @@ func generateKeyCmd() *cobra.Command {
 			}
 
 			if out != "" {
-				full, err := writeToFile(out, []byte(hex.EncodeToString(pk.Bytes())+"\n"))
+				full, err := writePrivateKeyFile(out, []byte(hex.EncodeToString(pk.Bytes())+"\n"))
 				if err != nil {
 					return display.PrintErr(cmd, err)
 				}
@@ -68,7 +70,7 @@ func generateKeyCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&out, "out", "o", "", "Output file for the generated key pair.")
+	cmd.Flags().StringVarP(&out, "out", "o", "", "New file for the private key. The path must not already exist.")
 
 	return cmd
 }
@@ -115,12 +117,44 @@ func (p *privateKeyRes) MarshalText() (text []byte, err error) {
 	return bts, nil
 }
 
-// writeToFile exands the path and writes the private key to the file.
-func writeToFile(path string, data []byte) (string, error) {
+// writePrivateKeyFile creates a private key file without replacing an existing key
+// or reusing an existing file's permissions.
+func writePrivateKeyFile(path string, data []byte) (string, error) {
 	path, err := helpers.ExpandPath(path)
 	if err != nil {
 		return "", err
 	}
 
-	return path, os.WriteFile(path, data, 0644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	return path, writeKeyAndClose(f, data)
+}
+
+type keyFile interface {
+	io.WriteCloser
+	Name() string
+	Stat() (os.FileInfo, error)
+}
+
+func writeKeyAndClose(f keyFile, data []byte) error {
+	created, statErr := f.Stat()
+	_, err := f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		return nil
+	}
+
+	// A partial export would block retry. Leave a replaced path alone.
+	if statErr != nil {
+		return errors.Join(err, statErr)
+	}
+	current, checkErr := os.Lstat(f.Name())
+	if checkErr != nil {
+		return errors.Join(err, checkErr)
+	}
+	if !os.SameFile(created, current) {
+		return err
+	}
+	return errors.Join(err, os.Remove(f.Name()))
 }
