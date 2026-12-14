@@ -67,8 +67,11 @@ If no out file is given, it will simply print whether it was successful or not.`
 					return display.PrintErr(cmd, err)
 				}
 
-				full, err := writeToFile(out, bts)
+				full, err := helpers.ExpandPath(out)
 				if err != nil {
+					return display.PrintErr(cmd, err)
+				}
+				if err := os.WriteFile(full, bts, 0o644); err != nil {
 					return display.PrintErr(cmd, err)
 				}
 
