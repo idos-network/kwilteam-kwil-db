@@ -385,6 +385,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
   bootnodes; they are protected like persistent peers. (CO48-97b, #81)
 
   P2P only: block execution and the app hash don't change.
+- Migration replay returns an error for an unknown relation index instead
+  of panicking. Invalid input still stops block processing. (CO48-68, #88)
 - Block sync by height checks the block a peer sends before using it: the
   block must be at the requested height, hash to the block hash in the
   response, and its transactions must match the header (count and merkle root).
