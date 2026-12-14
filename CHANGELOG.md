@@ -341,6 +341,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ### Security
 
+- `kwil-cli utils generate-key --out` creates a new file with mode 0600 and
+  refuses an existing path. On Unix, run `chmod 600 <key-file>` on older
+  exports. (CO48-95, #86)
 - Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
   one response of under 1 MB added thousands of attacker-chosen peers.
   (CO48-97, #65)
