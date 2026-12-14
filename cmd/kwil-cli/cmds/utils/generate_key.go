@@ -46,7 +46,7 @@ func generateKeyCmd() *cobra.Command {
 			}
 
 			if out != "" {
-				full, err := writeToFile(out, []byte(hex.EncodeToString(pk.Bytes())+"\n"))
+				full, err := writePrivateKeyFile(out, []byte(hex.EncodeToString(pk.Bytes())+"\n"))
 				if err != nil {
 					return display.PrintErr(cmd, err)
 				}
@@ -117,9 +117,9 @@ func (p *privateKeyRes) MarshalText() (text []byte, err error) {
 	return bts, nil
 }
 
-// writeToFile creates a private key file without replacing an existing key
+// writePrivateKeyFile creates a private key file without replacing an existing key
 // or reusing an existing file's permissions.
-func writeToFile(path string, data []byte) (string, error) {
+func writePrivateKeyFile(path string, data []byte) (string, error) {
 	path, err := helpers.ExpandPath(path)
 	if err != nil {
 		return "", err

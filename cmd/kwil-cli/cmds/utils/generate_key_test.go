@@ -18,7 +18,7 @@ func TestPrivateKeyFile(t *testing.T) {
 	require.NoError(t, err)
 	relative, err := filepath.Rel(cwd, path)
 	require.NoError(t, err)
-	full, err := writeToFile(relative, data)
+	full, err := writePrivateKeyFile(relative, data)
 	require.NoError(t, err)
 	require.Equal(t, path, full)
 	info, err := os.Stat(path)
@@ -27,19 +27,19 @@ func TestPrivateKeyFile(t *testing.T) {
 		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
 
-	_, err = writeToFile(path, []byte("replacement"))
+	_, err = writePrivateKeyFile(path, []byte("replacement"))
 	require.ErrorIs(t, err, os.ErrExist)
 	if runtime.GOOS != "windows" {
 		link := filepath.Join(dir, "link")
 		require.NoError(t, os.Symlink(path, link))
-		_, err = writeToFile(link, []byte("replacement"))
+		_, err = writePrivateKeyFile(link, []byte("replacement"))
 		require.ErrorIs(t, err, os.ErrExist)
 	}
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, data, got)
 
-	_, err = writeToFile(filepath.Join(dir, "missing", "key"), data)
+	_, err = writePrivateKeyFile(filepath.Join(dir, "missing", "key"), data)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
