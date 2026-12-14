@@ -501,6 +501,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
   out to all validators together. A node replaying blocks from before the
   upgrade gets a different app hash if such a request ran then; start new
   nodes from a snapshot taken after the upgrade.
+- Migration replay checks and quotes PostgreSQL identifiers in changeset
+  statements, including names with embedded quotes. (CO48-64, #90)
 - A foreign key to a table in another namespace needs `SELECT` and `ALTER` on
   that namespace (#77, IDOS-41). `CREATE TABLE` and `ALTER TABLE ... ADD FOREIGN
   KEY` checked only `CREATE` or `ALTER` on the namespace of the statement, so

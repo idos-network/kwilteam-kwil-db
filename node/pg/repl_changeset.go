@@ -11,8 +11,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5"
 	"github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 )
@@ -245,6 +247,9 @@ func (ce *ChangesetEntry) UnmarshalBinary(data []byte) error {
 }
 
 func (ce *ChangesetEntry) ApplyChangesetEntry(ctx context.Context, tx sql.DB, relation *Relation) error {
+	if relation.Schema == "" {
+		return errors.New("changeset replay requires a schema")
+	}
 	switch ce.Kind() {
 	case CSEntryKindInsert:
 		return ce.applyInserts(ctx, tx, relation)
@@ -319,16 +324,16 @@ func (c *ChangesetEntry) applyInserts(ctx context.Context, tx sql.DB, rel *Relat
 		return fmt.Errorf("relation %s.%s has no columns", rel.Schema, rel.Table)
 	}
 
-	columnStr = rel.Columns[0].Name
+	columnStr = pgx.Identifier{rel.Columns[0].Name}.Sanitize()
 	placeholderStr = "$1"
 	for i := 1; i < len(rel.Columns); i++ {
-		columnStr += ", " + rel.Columns[i].Name
+		columnStr += ", " + pgx.Identifier{rel.Columns[i].Name}.Sanitize()
 		placeholderStr += ", $" + strconv.Itoa(i+1)
 	}
 
 	// Conflict resolution: DO NOTHING
 	// Any conflicts will be ignored, in favor of whatever already exists on the new network.
-	insertSql := fmt.Sprintf("INSERT INTO %s.%s (%s) VALUES (%s) ON CONFLICT DO NOTHING", rel.Schema, rel.Table, columnStr, placeholderStr)
+	insertSql := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", pgx.Identifier{rel.Schema, rel.Table}.Sanitize(), columnStr, placeholderStr)
 
 	_, newVals, err := c.DecodeTuples(rel)
 	if err != nil {
@@ -375,7 +380,7 @@ func (c *ChangesetEntry) applyUpdates(ctx context.Context, tx sql.DB, rel *Relat
 		if IsUnchanged(newVals[i]) {
 			continue
 		}
-		assignments = append(assignments, fmt.Sprintf("%s = $%d", col.Name, len(setArgs)+1))
+		assignments = append(assignments, fmt.Sprintf("%s = $%d", pgx.Identifier{col.Name}.Sanitize(), len(setArgs)+1))
 		setArgs = append(setArgs, newVals[i])
 	}
 	if len(assignments) == 0 {
@@ -387,7 +392,7 @@ func (c *ChangesetEntry) applyUpdates(ctx context.Context, tx sql.DB, rel *Relat
 	// Else, discard the update in favor of whatever data exists on the new network.
 	// Unchanged TOAST columns have no old image to compare, so they are left out.
 	var updateSql strings.Builder
-	fmt.Fprintf(&updateSql, "UPDATE %s.%s SET %s WHERE ", rel.Schema, rel.Table, strings.Join(assignments, ", "))
+	fmt.Fprintf(&updateSql, "UPDATE %s SET %s WHERE ", pgx.Identifier{rel.Schema, rel.Table}.Sanitize(), strings.Join(assignments, ", "))
 
 	var oldArgs []any
 	placeholder := len(setArgs) + 1
@@ -401,9 +406,9 @@ func (c *ChangesetEntry) applyUpdates(ctx context.Context, tx sql.DB, rel *Relat
 		}
 		wrotePred = true
 		if v == nil {
-			fmt.Fprintf(&updateSql, "%s IS NULL", rel.Columns[i].Name)
+			fmt.Fprintf(&updateSql, "%s IS NULL", pgx.Identifier{rel.Columns[i].Name}.Sanitize())
 		} else {
-			fmt.Fprintf(&updateSql, "%s = $%d", rel.Columns[i].Name, placeholder)
+			fmt.Fprintf(&updateSql, "%s = $%d", pgx.Identifier{rel.Columns[i].Name}.Sanitize(), placeholder)
 			oldArgs = append(oldArgs, v)
 			placeholder++
 		}
@@ -425,7 +430,7 @@ func (ce *ChangesetEntry) applyDeletes(ctx context.Context, tx sql.DB, rel *Rela
 	}
 
 	var deleteSql strings.Builder
-	fmt.Fprintf(&deleteSql, "DELETE FROM %s.%s WHERE ", rel.Schema, rel.Table)
+	fmt.Fprintf(&deleteSql, "DELETE FROM %s WHERE ", pgx.Identifier{rel.Schema, rel.Table}.Sanitize())
 
 	record, _, err := ce.DecodeTuples(rel)
 	if err != nil {
@@ -444,9 +449,9 @@ func (ce *ChangesetEntry) applyDeletes(ctx context.Context, tx sql.DB, rel *Rela
 		}
 		wrotePred = true
 		if v == nil {
-			fmt.Fprintf(&deleteSql, "%s IS NULL", rel.Columns[i].Name)
+			fmt.Fprintf(&deleteSql, "%s IS NULL", pgx.Identifier{rel.Columns[i].Name}.Sanitize())
 		} else {
-			fmt.Fprintf(&deleteSql, "%s = $%d", rel.Columns[i].Name, cnt)
+			fmt.Fprintf(&deleteSql, "%s = $%d", pgx.Identifier{rel.Columns[i].Name}.Sanitize(), cnt)
 			args = append(args, v)
 			cnt++
 		}
@@ -774,7 +779,22 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 		return fmt.Errorf("read %d bytes, expected %d", offset, ss)
 	}
 
+	// A schema can be absent in serialized metadata. Replay requires one.
+	if (r.Schema != "" && !validRelationIdentifier(r.Schema)) || !validRelationIdentifier(r.Table) {
+		return errors.New("invalid changeset relation name")
+	}
+	for _, col := range r.Columns {
+		if !validRelationIdentifier(col.Name) {
+			return errors.New("invalid changeset column name")
+		}
+	}
 	return nil
+}
+
+// PostgreSQL truncates identifiers past 63 bytes and pgx strips NULs.
+// Reject names that would silently resolve to a different object.
+func validRelationIdentifier(name string) bool {
+	return name != "" && len(name) <= 63 && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
 }
 
 // Column is a column name and value.
