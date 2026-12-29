@@ -364,7 +364,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
   `text[]` became a NULL element. An empty `text[]` was replayed as an array
   with one empty string, and an empty array of any other type stopped the
   replication stream, so the node couldn't commit the block. A `text[]` with
-  more than one dimension is now an error instead of garbled elements.
+  more than one dimension was replayed with garbled elements. Now writing one
+  while a migration is active stops the replication stream, so the node can't
+  commit the block.
 
   This matters only for changesets written while a migration is active. Block
   execution, the app hash and the changeset format don't change, so validators
