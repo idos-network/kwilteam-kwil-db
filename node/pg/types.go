@@ -126,7 +126,8 @@ type datatype struct {
 	// SerializeChangeset decodes a data type received from Postgres as a string. PGX only returns
 	// replication data as strings, so this is used to decode replication data.
 	// https://github.com/jackc/pglogrepl/blob/828fbfe908e97cfeb409a17e4ec339dede1f1a17/message.go#L379
-	// Every implementation must be able to handle a string "NULL".
+	// A NULL column never reaches it, so for a scalar the string "NULL" is a value.
+	// Inside an array, an unquoted NULL is a NULL element.
 	SerializeChangeset func(value string) ([]byte, error)
 	// DeserializeChangeset encodes a data type from a changeset to its native
 	// Go/Kwil type. This can then be used to execute an incoming changeset
@@ -163,45 +164,6 @@ func pgNumericToDecimal(num pgtype.Numeric) (*types.Decimal, error) {
 	return types.NewDecimalFromBigInt(i, e)
 }
 
-// pgStringArraySplit splits a pg array of strings that may have escape sequences.
-// The curlys must already be removed.
-func pgStringArraySplit(s string) []string {
-	var tokens []string
-	var token strings.Builder
-	var inQuotes, escape bool
-
-	for _, r := range s {
-		switch {
-		// If the previous character was a backslash, append the current rune.
-		case escape:
-			token.WriteRune(r)
-			escape = false
-		// Mark the next character as escaped.
-		case r == '\\':
-			escape = true
-		// Toggle the inQuotes flag and do not add the quote itself.
-		case r == '"':
-			inQuotes = !inQuotes
-		// If we hit a comma outside quotes, end the current token.
-		case r == ',' && !inQuotes:
-			tokens = append(tokens, token.String())
-			token.Reset()
-		// Otherwise, add the current rune to the token.
-		default:
-			token.WriteRune(r)
-		}
-	}
-
-	// If the string ends with a trailing backslash, add it literally.
-	if escape {
-		token.WriteRune('\\')
-	}
-
-	// Append the final token.
-	tokens = append(tokens, token.String())
-	return tokens
-}
-
 var (
 	textType = &datatype{
 		KwilType:       types.TextType,
@@ -211,18 +173,6 @@ var (
 		EncodeInferred: defaultEncodeDecode,
 		Decode:         defaultEncodeDecode,
 		SerializeChangeset: func(value string) ([]byte, error) {
-			if value == `NULL` {
-				return nil, nil
-			}
-			// DeserializeChangeset will pass through any non-nil []byte as a
-			// string, the resulting variable going on to be inserted via an
-			// Execute arg. In this flow, a nil any var is a NULL value, while
-			// any other string is a non-NULL value. If we do not strip the
-			// quotes from around a string containing "NULL", a non-NULL string
-			// that is two bytes longer than the original will be inserted.
-			if value == `"NULL"` {
-				value = `NULL` // never change, postgres
-			}
 			return []byte(value), nil
 		},
 		DeserializeChangeset: func(b []byte) (any, error) {
@@ -241,17 +191,27 @@ var (
 		EncodeInferred: defaultEncodeDecode,
 		Decode:         decodePtrArray[string](textType.Decode),
 		SerializeChangeset: func(value string) ([]byte, error) {
-			// text arrays are delimited by commas, so we need to split on commas.
-			// We also need to ensure that the commas
-			var ok bool
-			value, ok = trimCurlys(value)
-			if !ok {
+			// pgx would accept a "[lower:upper]=" prefix and drop the bounds.
+			if _, ok := trimCurlys(value); !ok {
 				return nil, fmt.Errorf("invalid text array: %s", value)
 			}
 
-			strs := pgStringArraySplit(value)
+			// pgtype.Map isn't safe for concurrent use, so it can't be shared.
+			var array pgtype.Array[*string]
+			err := pgtype.NewMap().Scan(pgtype.TextArrayOID, pgtype.TextFormatCode, []byte(value), &array)
+			if err != nil {
+				return nil, fmt.Errorf("invalid text array: %w", err)
+			}
+			if len(array.Dims) > 1 {
+				return nil, fmt.Errorf("text array has %d dimensions, only one is supported", len(array.Dims))
+			}
 
-			return serializeArray(strs, 4, textType.SerializeChangeset)
+			return serializeArray(array.Elements, 4, func(element *string) ([]byte, error) {
+				if element == nil {
+					return nil, nil
+				}
+				return []byte(*element), nil
+			})
 		},
 		DeserializeChangeset: deserializeArrayFn[string](4, textType.DeserializeChangeset),
 	}
@@ -449,6 +409,9 @@ var (
 			value, ok = trimCurlys(value)
 			if !ok {
 				return nil, fmt.Errorf("invalid blob array 1: %s", value)
+			}
+			if value == "" {
+				return nil, nil
 			}
 
 			// each blob is now wrapped in double quotes in the text literal, except for NULL
@@ -1001,7 +964,7 @@ func deserializePtrArray[T any](buf []byte, lengthSize uint8, deserialize func([
 		}
 	}
 
-	var arr []*T
+	arr := []*T{} // a nil slice would be written as SQL NULL
 	for len(buf) > 0 {
 		// read the NULL flag
 		var flag byte
@@ -1056,6 +1019,9 @@ func arrayFromChildFunc(size uint8, serialize func(string) ([]byte, error)) func
 		s, ok := trimCurlys(s)
 		if !ok {
 			return nil, fmt.Errorf("invalid array: %s", s)
+		}
+		if s == "" {
+			return nil, nil
 		}
 
 		strs := strings.Split(s, ",")
