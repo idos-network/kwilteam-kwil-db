@@ -358,6 +358,18 @@ version 0.10.1). Upstream history before that point isn't listed here.
   row. On idOS networks every escrow comes from `idos-schema`'s
   `schema_addons_*.sql` files, all checksummed, and none was disabled and used
   again, so replaying blocks from before the upgrade gives the same app hash.
+- The changesets of a network migration keep the text `NULL` and empty arrays.
+  Before, a text column holding the word `NULL` was replayed as an empty
+  string, the text `"NULL"` lost its quotes, and the string `NULL` in a
+  `text[]` became a NULL element. An empty `text[]` was replayed as an array
+  with one empty string, and an empty array of any other type stopped the
+  replication stream, so the node couldn't commit the block. A `text[]` with
+  more than one dimension is now an error instead of garbled elements.
+
+  This matters only for changesets written while a migration is active. Block
+  execution, the app hash and the changeset format don't change, so validators
+  don't have to upgrade together. Don't mix versions while a migration collects
+  changesets: nodes would write different changesets for such rows.
 
 ### Security
 
