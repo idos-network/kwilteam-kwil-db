@@ -115,7 +115,7 @@ version 0.10.1). Upstream history before that point isn't listed here.
   so it covered only how many there are, and a node accepted the hash of any
   other set of the same size. A block built on another validator set than the
   node's own is now rejected with `validator set hash mismatch`. Votes and
-  commit certificates were already checked against the node's own set.
+  commit certificates were already checked against the node's own set. (#92)
 
   This changes consensus, with no activation height:
   - All nodes, sentries and partner operators' nodes too, switch at the same
