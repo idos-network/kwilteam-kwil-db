@@ -303,6 +303,21 @@ func Test_PgGenerate(t *testing.T) {
 			want: `ALTER TABLE kwil.departments ADD COLUMN department_head UUID;`,
 		},
 		{
+			name: "create table with an array column",
+			sql:  `CREATE TABLE tagged (id INT8 PRIMARY KEY, tags TEXT[] NOT NULL CHECK (tags <> other), other TEXT[]);`,
+			want: `CREATE TABLE kwil.tagged (
+				id INT8 PRIMARY KEY,
+				tags TEXT[] NOT NULL CHECK (tags <> other) CHECK (array_ndims(tags) = 1 AND array_lower(tags, 1) = 1),
+				other TEXT[] CHECK (array_ndims(other) = 1 AND array_lower(other, 1) = 1)
+			);`,
+		},
+		{
+			name: "add array column",
+			sql:  `ALTER TABLE departments ADD COLUMN budgets NUMERIC(10,2)[];`,
+			want: `ALTER TABLE kwil.departments ADD COLUMN budgets NUMERIC(10,2)[]
+				CHECK (array_ndims(budgets) = 1 AND array_lower(budgets, 1) = 1);`,
+		},
+		{
 			name: "drop column",
 			sql:  `ALTER TABLE departments DROP COLUMN department_head;`,
 			want: `ALTER TABLE kwil.departments DROP COLUMN department_head;`,
