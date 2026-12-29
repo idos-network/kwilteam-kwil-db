@@ -8,10 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
-	"github.com/trufnetwork/kwil-db/config"
 	ktypes "github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/node/types"
 )
@@ -633,18 +633,12 @@ func (ce *ConsensusEngine) processVotes(ctx context.Context) {
 func (ce *ConsensusEngine) validatorSetHash() types.Hash {
 	hasher := ktypes.NewHasher()
 
-	keys := make([]string, 0, len(ce.validatorSet))
-	for _, v := range ce.validatorSet {
-		keys = append(keys, config.EncodePubKeyAndType(v.Identifier, v.KeyType))
-	}
-
-	// sort the keys
-	slices.Sort(keys)
-
-	for _, k := range keys {
-		val := ce.validatorSet[k]
-		hasher.Write(val.AccountID.Bytes())
-		binary.Write(hasher, binary.BigEndian, val.Power)
+	for _, key := range slices.Sorted(maps.Keys(ce.validatorSet)) {
+		validator := ce.validatorSet[key]
+		// AccountID.Bytes returns nil for an unregistered key type, which would drop the validator from the hash.
+		ktypes.WriteBytes(hasher, validator.Identifier)
+		ktypes.WriteString(hasher, string(validator.KeyType))
+		binary.Write(hasher, ktypes.SerializationByteOrder, validator.Power)
 	}
 
 	return hasher.Sum(nil)

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -858,19 +856,7 @@ func TestValidatorStateMachine(t *testing.T) {
 
 func createBlockProposals(t *testing.T, ce *ConsensusEngine, valSet map[string]ktypes.Validator) []*blockProposal {
 	var txs []*ktypes.Transaction
-	hasher := ktypes.NewHasher()
-	keys := make([]string, 0, len(valSet))
-	for _, v := range valSet {
-		keys = append(keys, config.EncodePubKeyAndType(v.Identifier, v.KeyType))
-	}
-	slices.Sort(keys)
-
-	for _, key := range keys {
-		val := valSet[key]
-		hasher.Write(val.AccountID.Bytes())
-		binary.Write(hasher, binary.BigEndian, val.Power)
-	}
-	hash := hasher.Sum(nil)
+	hash := (&ConsensusEngine{validatorSet: valSet}).validatorSetHash()
 
 	paramsHash := ce.blockProcessor.ConsensusParams().Hash()
 
