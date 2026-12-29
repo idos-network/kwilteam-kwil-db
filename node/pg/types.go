@@ -539,7 +539,7 @@ var (
 				return nil, fmt.Errorf("expected UUIDArray, got %T", v)
 			}
 
-			var arr []any
+			arr := make([]any, 0, len(val))
 			for _, u := range val {
 				v2, err := uuidType.EncodeInferred(u)
 				if err != nil {
@@ -649,7 +649,7 @@ var (
 			default:
 				return nil, fmt.Errorf("unexpected type encoding decimal array %T", v)
 			}
-			var arr []pgtype.Numeric
+			arr := make([]pgtype.Numeric, 0, len(val))
 			for _, d := range val {
 				v2, err := decimalType.EncodeInferred(d)
 				if err != nil {

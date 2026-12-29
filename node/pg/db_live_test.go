@@ -1160,9 +1160,6 @@ func applyChangesets(ctx context.Context, tx sql.DB, csEntries []*ChangesetEntry
 func fromTestArrayType(v any) any {
 	switch vt := v.(type) {
 	case []*types.Decimal:
-		if len(vt) == 0 {
-			return vt // DecimalArray writes an empty array as SQL NULL
-		}
 		return types.DecimalArray(vt)
 	case []*types.UUID:
 		return types.UUIDArray(vt)
@@ -1563,6 +1560,56 @@ func TestReplayArrayWithNullElement(t *testing.T) {
 			// Not sent over the wire: UnmarshalBinary refuses every entry without new values.
 			replayAndCommit(t, db, deletion, relation)
 			require.Empty(t, replayedRows(t, db))
+		})
+	}
+}
+
+// storedText returns nil when the argument was written as SQL NULL.
+func storedText(t *testing.T, columnType string, args ...any) any {
+	t.Helper()
+	ctx := context.Background()
+
+	// Its own connection: pgx caches the insert with the column type of the first table.
+	db, err := NewDB(ctx, cfg)
+	require.NoError(t, err)
+	defer db.Close()
+
+	tx, err := db.BeginPreparedTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+
+	_, err = tx.Execute(ctx, "CREATE TEMP TABLE test (val "+columnType+")", QueryModeExec)
+	require.NoError(t, err)
+	_, err = tx.Execute(ctx, "INSERT INTO test (val) VALUES ($1)", args...)
+	require.NoError(t, err)
+	res, err := tx.Execute(ctx, "SELECT val::text FROM test", QueryModeExec)
+	require.NoError(t, err)
+	require.Len(t, res.Rows, 1)
+	return res.Rows[0][0]
+}
+
+func TestDecimalArrayArgumentWithNilElement(t *testing.T) {
+	argument := types.DecimalArray{mustDecimal("1.500"), nil}
+	require.Equal(t, "{1.500,NULL}", storedText(t, "numeric(6,3)[]", argument))
+}
+
+func TestEmptyArrayArgumentIsNotNull(t *testing.T) {
+	for _, tc := range []struct {
+		columnType string
+		argument   any
+	}{
+		{"numeric(6,3)[]", types.DecimalArray{}},
+		{"numeric(6,3)[]", []*types.Decimal{}},
+		{"uuid[]", types.UUIDArray{}},
+		{"uuid[]", []*types.UUID{}},
+	} {
+		t.Run(fmt.Sprintf("%T", tc.argument), func(t *testing.T) {
+			t.Run("default mode", func(t *testing.T) {
+				require.Equal(t, "{}", storedText(t, tc.columnType, tc.argument))
+			})
+			t.Run("inferred mode", func(t *testing.T) {
+				require.Equal(t, "{}", storedText(t, tc.columnType, QueryModeInferredArgTypes, tc.argument))
+			})
 		})
 	}
 }
