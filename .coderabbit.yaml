@@ -47,9 +47,10 @@ reviews:
         Consensus-critical code: every validator must compute the same result.
         - Flag non-determinism: wall-clock time, randomness, map iteration order, floats,
           goroutine races, error text or ordering that can differ between nodes
-        - A node replaying existing blocks must reach the same apphash. Behavior changes for
-          transactions already on chain need an activation height or a network migration;
-          call out any change that would halt or fork a catching-up node
+        - Flag a change that alters the result of transactions already on chain, unless its
+          CHANGELOG entry says that all validators upgrade together and that new nodes start
+          from a snapshot taken after the upgrade. Such changes ship that way: don't ask for an
+          activation height or for the old behavior to be kept for replay
         - Invalid input from a transaction is rejected with a deterministic error, never a
           panic or an aborted block
         - Signatures, authenticator types and nonces are verified before state changes
