@@ -143,8 +143,9 @@ version 0.10.1). Upstream history before that point isn't listed here.
     "<table>_<column>_check"`. The constraint is listed in `info.constraints`.
     Naming a table constraint of your own like that now fails with `already
     exists`; an unnamed one gets a number at the end of its name.
-    The owner can drop it with `ALTER TABLE ... DROP CONSTRAINT`, and
-    shouldn't: nothing else stops these values.
+    The owner and any role with the `ALTER` privilege can drop the check with
+    `ALTER TABLE ... DROP CONSTRAINT`, and shouldn't: nothing else stops these
+    values.
   - An `ARRAY[...]` with an array as an element is refused when the statement
     is planned, with `array dimensionality error`.
 
@@ -158,13 +159,14 @@ version 0.10.1). Upstream history before that point isn't listed here.
   Array columns created before the upgrade get no check. A row that already
   holds such an array still fails on read if it has more than one dimension,
   and either kind can still stop a migration when the row is written again. To
-  find these rows and then add the check, for a table `tbl` with an array column
-  `col`, run this in PostgreSQL. Add the check on every node while all of them
-  are stopped, because it changes which transactions succeed:
+  find these rows and then add the check, for a table `tbl` in the namespace
+  `main` with an array column `col`, run this in PostgreSQL. Add the check on
+  every node while all of them are stopped, because it changes which
+  transactions succeed:
 
   ```sql
-  SELECT * FROM tbl WHERE array_ndims(col) > 1 OR array_lower(col, 1) <> 1;
-  ALTER TABLE tbl ADD CHECK (array_ndims(col) = 1 AND array_lower(col, 1) = 1);
+  SELECT * FROM main.tbl WHERE array_ndims(col) > 1 OR array_lower(col, 1) <> 1;
+  ALTER TABLE main.tbl ADD CHECK (array_ndims(col) = 1 AND array_lower(col, 1) = 1);
   ```
 
 ### Fixed
