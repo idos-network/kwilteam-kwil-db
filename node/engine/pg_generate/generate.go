@@ -1127,6 +1127,7 @@ func (s *sqlGenerator) VisitAddColumn(p0 *parse.AddColumn) any {
 	}
 
 	str.WriteString(typeStr)
+	str.WriteString(arrayDimensionCheck(p0.Name, p0.Type))
 	return str.String()
 }
 
@@ -1188,8 +1189,18 @@ func (s *sqlGenerator) VisitColumn(p0 *parse.Column) any {
 		str.WriteString(" ")
 		str.WriteString(con.Accept(s).(string))
 	}
+	str.WriteString(arrayDimensionCheck(p0.Name, p0.Type))
 
 	return str.String()
+}
+
+// The engine can't read or replicate arrays of any other shape, and a check of
+// the statement can't see the shape every expression evaluates to.
+func arrayDimensionCheck(column string, dataType *types.DataType) string {
+	if !dataType.IsArray {
+		return ""
+	}
+	return fmt.Sprintf(" CHECK (array_ndims(%[1]s) = 1 AND array_lower(%[1]s, 1) = 1)", column)
 }
 
 func (s *sqlGenerator) VisitCreateRoleStatement(p0 *parse.CreateRoleStatement) any {

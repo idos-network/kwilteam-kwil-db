@@ -130,6 +130,42 @@ version 0.10.1). Upstream history before that point isn't listed here.
     committed would stay, and the validators that voted for it would refuse
     every other block at that height, while the leader's recorded proposal
     fails on the old hash.
+- Array columns refuse values the engine doesn't support: arrays with more than
+  one dimension, or with a lower bound other than 1. Before, a string cast, a
+  nested `ARRAY[...]` or a column default could store one. Every later read of
+  an array with more than one dimension through the engine failed, and a write
+  of either kind while a migration was active could stop the replication
+  stream, so the node couldn't commit the block. One-dimensional arrays work as
+  before.
+  - Every array column created from this version on, by `CREATE TABLE` or
+    `ALTER TABLE ... ADD COLUMN`, gets a `CHECK` constraint. A statement that
+    would store such an array fails with `violates check constraint
+    "<table>_<column>_check"`. The constraint is listed in `info.constraints`.
+    Naming a table constraint of your own like that now fails with `already
+    exists`; an unnamed one gets a number at the end of its name.
+    The owner can drop it with `ALTER TABLE ... DROP CONSTRAINT`, and
+    shouldn't: nothing else stops these values.
+  - An `ARRAY[...]` with an array as an element is refused when the statement
+    is planned, with `array dimensionality error`.
+
+  This changes block execution, with no activation height: a transaction that
+  stored such an array before now fails, and new tables get a constraint that
+  older nodes don't create. Upgrade all validators together, partner operators
+  included; mixed versions can disagree on the app hash. A node replaying
+  blocks from before the upgrade can too, so start new nodes from a snapshot
+  taken after it.
+
+  Array columns created before the upgrade get no check. A row that already
+  holds such an array still fails on read if it has more than one dimension,
+  and either kind can still stop a migration when the row is written again. To
+  find these rows and then add the check, for a table `tbl` with an array column
+  `col`, run this in PostgreSQL. Add the check on every node while all of them
+  are stopped, because it changes which transactions succeed:
+
+  ```sql
+  SELECT * FROM tbl WHERE array_ndims(col) > 1 OR array_lower(col, 1) <> 1;
+  ALTER TABLE tbl ADD CHECK (array_ndims(col) = 1 AND array_lower(col, 1) = 1);
+  ```
 
 ### Fixed
 
