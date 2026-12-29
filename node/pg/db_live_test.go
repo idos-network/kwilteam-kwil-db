@@ -985,18 +985,6 @@ func Test_DelayedTx(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func ptrFor[T any](v T) *T {
-	return &v
-}
-
-func toPtrSlice[T any](v []T) []*T {
-	res := make([]*T, len(v))
-	for i := range v {
-		res[i] = &v[i]
-	}
-	return res
-}
-
 /*func fromPtrSlice[T any](v []*T) (res []T, nils []bool) {
 	res = make([]T, len(v))
 	nils = make([]bool, len(v))
@@ -1038,6 +1026,13 @@ func Test_Changesets(t *testing.T) {
 			val2:      "world",
 			arrayVal2: toPtrSlice([]string{"'\"", "heldcsklk;le''\"';"}),
 		},
+		&changesetTestcase[string]{ // the text NULL is not SQL NULL
+			datatype:  "text",
+			val:       "NULL",
+			arrayVal:  []*string{ptrFor("NULL"), nil, ptrFor("a")},
+			val2:      `"NULL"`,
+			arrayVal2: []*string{},
+		},
 		&changesetTestcase[int64]{
 			datatype:  "int8",
 			val:       1,
@@ -1072,6 +1067,48 @@ func Test_Changesets(t *testing.T) {
 			arrayVal:  types.UUIDArray{mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d1"), mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d1")},
 			val2:      *mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d2"),
 			arrayVal2: types.UUIDArray{mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d2"), mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d2")},
+		},
+		&changesetTestcase[int64]{
+			datatype:  "int8",
+			val:       1,
+			arrayVal:  toPtrSlice([]int64{1, 2}),
+			val2:      2,
+			arrayVal2: []*int64{},
+		},
+		&changesetTestcase[int32]{
+			datatype:  "int4",
+			val:       1,
+			arrayVal:  toPtrSlice([]int32{1, 2}),
+			val2:      2,
+			arrayVal2: []*int32{},
+		},
+		&changesetTestcase[bool]{
+			datatype:  "bool",
+			val:       true,
+			arrayVal:  toPtrSlice([]bool{true, false}),
+			val2:      false,
+			arrayVal2: []*bool{},
+		},
+		&changesetTestcase[[]byte]{
+			datatype:  "bytea",
+			val:       []byte("hello"),
+			arrayVal:  toPtrSlice([][]byte{[]byte("a"), []byte("b")}),
+			val2:      []byte("world"),
+			arrayVal2: []*[]byte{},
+		},
+		&changesetTestcase[types.UUID]{
+			datatype:  "uuid",
+			val:       *mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d1"),
+			arrayVal:  types.UUIDArray{mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d1")},
+			val2:      *mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d2"),
+			arrayVal2: types.UUIDArray{},
+		},
+		&changesetTestcase[types.Decimal]{
+			datatype:  "decimal(6,3)",
+			val:       *mustDecimal("123.456"),
+			arrayVal:  types.DecimalArray{mustDecimal("123.456")},
+			val2:      *mustDecimal("123.457"),
+			arrayVal2: types.DecimalArray{},
 		},
 	} {
 		t.Run(fmt.Sprint(i), tc.run)
@@ -1123,11 +1160,14 @@ func applyChangesets(ctx context.Context, tx sql.DB, csEntries []*ChangesetEntry
 func fromTestArrayType(v any) any {
 	switch vt := v.(type) {
 	case []*types.Decimal:
+		if len(vt) == 0 {
+			return vt // DecimalArray writes an empty array as SQL NULL
+		}
 		return types.DecimalArray(vt)
 	case []*types.UUID:
 		return types.UUIDArray(vt)
 	case []*[]byte:
-		var a [][]byte
+		a := [][]byte{}
 		for _, v := range vt {
 			if v == nil {
 				a = append(a, nil)
@@ -1252,7 +1292,7 @@ func (c *changesetTestcase[T]) run(t *testing.T) {
 	require.NoError(t, err)
 	defer tx.Rollback(ctx)
 
-	_, err = tx.Execute(ctx, "update ds_test.test set val = $1, array_val = $2", QueryModeExec, c.val2, fromTestArrayType(c.arrayVal2))
+	_, err = tx.Execute(ctx, "update ds_test.test set val = $1, array_val = $2", c.val2, fromTestArrayType(c.arrayVal2))
 	require.NoError(t, err)
 
 	changes = make(chan any, 1)
