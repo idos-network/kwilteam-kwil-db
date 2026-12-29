@@ -620,13 +620,12 @@ var (
 			if value == `NULL` {
 				return nil, nil
 			}
-			// parse to ensure it is a valid decimal, then re-encode it to ensure it is in the correct format.
-			dec, err := types.ParseDecimal(value)
-			if err != nil {
+			if _, err := types.ParseDecimal(value); err != nil {
 				return nil, err
 			}
 
-			return []byte(dec.String()), nil
+			// Decimal.String would write a small value as 1E-7, which ParseDecimal reads as 0.
+			return []byte(value), nil
 		},
 		DeserializeChangeset: func(b []byte) (any, error) {
 			if len(b) == 0 {
