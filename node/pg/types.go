@@ -539,7 +539,7 @@ var (
 				return nil, fmt.Errorf("expected UUIDArray, got %T", v)
 			}
 
-			var arr []any
+			arr := make([]any, 0, len(val))
 			for _, u := range val {
 				v2, err := uuidType.EncodeInferred(u)
 				if err != nil {
@@ -620,13 +620,12 @@ var (
 			if value == `NULL` {
 				return nil, nil
 			}
-			// parse to ensure it is a valid decimal, then re-encode it to ensure it is in the correct format.
-			dec, err := types.ParseDecimal(value)
-			if err != nil {
+			if _, err := types.ParseDecimal(value); err != nil {
 				return nil, err
 			}
 
-			return []byte(dec.String()), nil
+			// Decimal.String would write a small value as 1E-7, which ParseDecimal reads as 0.
+			return []byte(value), nil
 		},
 		DeserializeChangeset: func(b []byte) (any, error) {
 			if len(b) == 0 {
@@ -650,7 +649,7 @@ var (
 			default:
 				return nil, fmt.Errorf("unexpected type encoding decimal array %T", v)
 			}
-			var arr []pgtype.Numeric
+			arr := make([]pgtype.Numeric, 0, len(val))
 			for _, d := range val {
 				v2, err := decimalType.EncodeInferred(d)
 				if err != nil {
@@ -1027,6 +1026,32 @@ func arrayFromChildFunc(size uint8, serialize func(string) ([]byte, error)) func
 		strs := strings.Split(s, ",")
 		return serializeArray(strs, size, serialize)
 	}
+}
+
+// replayArgs exists because pgx 5.7 calls Value on a nil element pointer inside an array and panics; pgx 5.8 no longer does.
+func replayArgs(values []any) []any {
+	args := make([]any, len(values))
+	for i, value := range values {
+		switch value := value.(type) {
+		case []*types.Decimal:
+			args[i] = untypeNilElements(value)
+		case []*types.UUID:
+			args[i] = untypeNilElements(value)
+		default:
+			args[i] = value
+		}
+	}
+	return args
+}
+
+func untypeNilElements[T any](elements []*T) []any {
+	untyped := make([]any, len(elements))
+	for i, element := range elements {
+		if element != nil {
+			untyped[i] = element
+		}
+	}
+	return untyped
 }
 
 // deserializeArrayFn returns a function that deserializes an array of some type
