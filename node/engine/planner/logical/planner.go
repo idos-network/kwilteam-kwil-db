@@ -1468,10 +1468,15 @@ func (s *scopeContext) exprWithAggRewrite(node parse.Expression, currentRel *Rel
 			return nil, nil, false, err
 		}
 
-		for _, field := range fields[1:] {
+		for i, field := range fields {
 			scalar, err := field.Scalar()
 			if err != nil {
 				return nil, nil, false, err
+			}
+
+			if scalar.IsArray {
+				return nil, nil, false, fmt.Errorf("%w: element %d of the array constructor has type %s, and multi-dimensional arrays are not supported",
+					engine.ErrArrayDimensionality, i+1, scalar)
 			}
 
 			if !firstVal.Equals(scalar) {

@@ -759,6 +759,37 @@ func Test_Planner(t *testing.T) {
 			err: logical.ErrActionInSQLStmt,
 		},
 		{
+			name: "nested array constructor",
+			sql:  "select array[array['a']]",
+			err:  engine.ErrArrayDimensionality,
+		},
+		{
+			name: "array constructor with array variables",
+			sql:  "select array[$x, $x]",
+			vars: map[string]*types.DataType{"$x": types.TextArrayType},
+			err:  engine.ErrArrayDimensionality,
+		},
+		{
+			name: "array constructor with array columns",
+			sql:  "select array[names, names] from (select array_agg(name) as names from users) t",
+			err:  engine.ErrArrayDimensionality,
+		},
+		{
+			name: "array constructor with an array function",
+			sql:  "select array[array_append(array['a'], 'b')]",
+			err:  engine.ErrArrayDimensionality,
+		},
+		{
+			name: "array constructor with an array subquery",
+			sql:  "select array[(select array_agg(name) from users)]",
+			err:  engine.ErrArrayDimensionality,
+		},
+		{
+			name: "array constructor with an array in second position",
+			sql:  "select array[null, array['a']]",
+			err:  engine.ErrArrayDimensionality,
+		},
+		{
 			name: "select empty array",
 			sql:  "select array[]",
 			err:  logical.ErrUntypedEmptyArray,
