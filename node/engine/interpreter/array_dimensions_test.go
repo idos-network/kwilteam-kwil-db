@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	pgCheckViolation = "23514"
-	textArrayTable   = "CREATE TABLE t (id INT PRIMARY KEY, v TEXT[]);"
-	oneDimensionRow  = "INSERT INTO t (id, v) VALUES (9, ARRAY['a','b']);"
+	pgCheckViolation  = "23514"
+	includeTestTables = false
+	textArrayTable    = "CREATE TABLE t (id INT PRIMARY KEY, v TEXT[]);"
+	oneDimensionRow   = "INSERT INTO t (id, v) VALUES (9, ARRAY['a','b']);"
 )
 
 type elementType struct {
@@ -111,7 +112,7 @@ func beginArrayTest(t *testing.T, db *pg.DB, seeds ...string) *arrayTest {
 	tx, err := db.BeginPreparedTx(context.Background())
 	require.NoError(t, err)
 	t.Cleanup(func() { tx.Rollback(context.Background()) })
-	return &arrayTest{T: t, tx: tx, interp: newTestInterp(t, tx, seeds, false)}
+	return &arrayTest{T: t, tx: tx, interp: newTestInterp(t, tx, seeds, includeTestTables)}
 }
 
 func (a *arrayTest) inNestedTx(run func(tx sql.DB) error) error {
