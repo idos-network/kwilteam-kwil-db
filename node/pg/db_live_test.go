@@ -1460,6 +1460,113 @@ func (c *changesetTestcase[T]) run(t *testing.T) {
 	require.Len(t, res.Rows, 0)
 }
 
+func createReplayTable(t *testing.T, db *DB, columnType string) {
+	t.Helper()
+	ctx := context.Background()
+
+	db.AutoCommit(true)
+	defer db.AutoCommit(false)
+	for _, statement := range []string{
+		"drop schema if exists ds_test cascade",
+		"create schema ds_test",
+		"create table ds_test.test (val " + columnType + ")",
+	} {
+		_, err := db.Execute(ctx, statement, QueryModeExec)
+		require.NoError(t, err)
+	}
+}
+
+func dropReplayTable(t *testing.T, db *DB) {
+	t.Helper()
+
+	db.AutoCommit(true)
+	defer db.AutoCommit(false)
+	_, err := db.Execute(context.Background(), "drop schema if exists ds_test cascade", QueryModeExec)
+	require.NoError(t, err)
+}
+
+func captureAndRollBack(t *testing.T, db *DB, statement string) (*ChangesetEntry, *Relation) {
+	t.Helper()
+	ctx := context.Background()
+
+	tx, err := db.BeginPreparedTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+
+	_, err = tx.Execute(ctx, statement, QueryModeExec)
+	require.NoError(t, err)
+
+	changes := make(chan any, 1)
+	var entries []*ChangesetEntry
+	var relations []*Relation
+	done := make(chan struct{})
+	go processChangesets(changes, &entries, &relations, done)
+	_, err = tx.Precommit(ctx, changes)
+	require.NoError(t, err)
+	<-done
+
+	require.Len(t, entries, 1)
+	require.Len(t, relations, 1)
+	return entries[0], relations[0]
+}
+
+func replayAndCommit(t *testing.T, db *DB, entry *ChangesetEntry, relation *Relation) {
+	t.Helper()
+	ctx := context.Background()
+
+	tx, err := db.BeginPreparedTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+
+	require.NoError(t, entry.ApplyChangesetEntry(ctx, tx, relation))
+	_, err = tx.Precommit(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+}
+
+func replayedRows(t *testing.T, db *DB) [][]any {
+	t.Helper()
+
+	res, err := db.Query(context.Background(), "select val::text from ds_test.test")
+	require.NoError(t, err)
+	return res.Rows
+}
+
+func TestReplayArrayWithNullElement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		columnType string
+		inserted   string
+		updated    string
+	}{
+		{"numeric", "numeric(6,3)[]", "{1.500,NULL}", "{NULL,2.500}"},
+		{"only NULL elements", "numeric(6,3)[]", "{NULL,NULL}", "{NULL}"},
+		{"numeric below 0.000001", "numeric(20,10)[]", "{0.0000001000,NULL}", "{NULL,0.0000002000}"},
+		{"uuid", "uuid[]", "{3146857c-8671-4f4e-99bd-fcc621f9d3d1,NULL}", "{NULL,3146857c-8671-4f4e-99bd-fcc621f9d3d2}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := NewDB(context.Background(), cfg)
+			require.NoError(t, err)
+			defer db.Close()
+			createReplayTable(t, db, tc.columnType)
+			defer dropReplayTable(t, db)
+
+			insertion, relation := captureAndRollBack(t, db, "insert into ds_test.test values ('"+tc.inserted+"')")
+			replayAndCommit(t, db, sendOverWire(t, insertion), relation)
+			require.Equal(t, [][]any{{tc.inserted}}, replayedRows(t, db))
+
+			update, relation := captureAndRollBack(t, db, "update ds_test.test set val = '"+tc.updated+"'")
+			replayAndCommit(t, db, sendOverWire(t, update), relation)
+			require.Equal(t, [][]any{{tc.updated}}, replayedRows(t, db))
+
+			deletion, relation := captureAndRollBack(t, db, "delete from ds_test.test")
+			// Not sent over the wire: UnmarshalBinary refuses every entry without new values.
+			replayAndCommit(t, db, deletion, relation)
+			require.Empty(t, replayedRows(t, db))
+		})
+	}
+}
+
 func Test_ApplyChangesetsConflictResolution(t *testing.T) {
 	ctx := context.Background()
 

@@ -1028,6 +1028,32 @@ func arrayFromChildFunc(size uint8, serialize func(string) ([]byte, error)) func
 	}
 }
 
+// replayArgs exists because pgx 5.7 calls Value on a nil element pointer inside an array and panics; pgx 5.8 no longer does.
+func replayArgs(values []any) []any {
+	args := make([]any, len(values))
+	for i, value := range values {
+		switch value := value.(type) {
+		case []*types.Decimal:
+			args[i] = untypeNilElements(value)
+		case []*types.UUID:
+			args[i] = untypeNilElements(value)
+		default:
+			args[i] = value
+		}
+	}
+	return args
+}
+
+func untypeNilElements[T any](elements []*T) []any {
+	untyped := make([]any, len(elements))
+	for i, element := range elements {
+		if element != nil {
+			untyped[i] = element
+		}
+	}
+	return untyped
+}
+
 // deserializeArrayFn returns a function that deserializes an array of some type
 // from a serialized array. It is the logical inverse of arrayFromChildFunc. The
 // any return from the returned function will be a []*T (slice of pointers to T).

@@ -340,7 +340,7 @@ func (c *ChangesetEntry) applyInserts(ctx context.Context, tx sql.DB, rel *Relat
 		}
 	}
 
-	_, err = tx.Execute(ctx, insertSql, newVals...)
+	_, err = tx.Execute(ctx, insertSql, replayArgs(newVals)...)
 	return err
 
 }
@@ -412,7 +412,7 @@ func (c *ChangesetEntry) applyUpdates(ctx context.Context, tx sql.DB, rel *Relat
 		return fmt.Errorf("relation %s.%s update has no old values to match", rel.Schema, rel.Table)
 	}
 
-	_, err = tx.Execute(ctx, updateSql.String(), append(setArgs, oldArgs...)...)
+	_, err = tx.Execute(ctx, updateSql.String(), replayArgs(append(setArgs, oldArgs...))...)
 	return err
 }
 
@@ -455,7 +455,7 @@ func (ce *ChangesetEntry) applyDeletes(ctx context.Context, tx sql.DB, rel *Rela
 		return fmt.Errorf("relation %s.%s delete has no old values to match", rel.Schema, rel.Table)
 	}
 
-	_, err = tx.Execute(ctx, deleteSql.String(), args...)
+	_, err = tx.Execute(ctx, deleteSql.String(), replayArgs(args)...)
 	return err
 }
 
