@@ -786,3 +786,17 @@ func TestFullString(t *testing.T) {
 		assert.Equal(t, "123.4560", str)
 	})
 }
+
+func TestDecimalArrayValue(t *testing.T) {
+	var scannedNull types.Decimal
+	require.NoError(t, scannedNull.Scan(nil))
+
+	value, err := types.DecimalArray{types.MustParseDecimal("1.500"), nil, &scannedNull}.Value()
+	require.NoError(t, err)
+	text := "1.500"
+	require.Equal(t, []*string{&text, nil, nil}, value)
+
+	empty, err := types.DecimalArray{}.Value()
+	require.NoError(t, err)
+	require.Equal(t, []*string{}, empty)
+}

@@ -159,3 +159,19 @@ func TestEmptyArrayIsReplayedAsEmptyArray(t *testing.T) {
 		})
 	}
 }
+
+func TestDecimalChangesetKeepsSmallValues(t *testing.T) {
+	for _, text := range []string{"0.0000001000", "0.00000012", "0.0000001", "-0.0000005", "0.000001", "123.456"} {
+		t.Run(text, func(t *testing.T) {
+			decimal, err := types.ParseDecimal(text)
+			require.NoError(t, err)
+			requireReplayedInsert(t, []any{decimal}, decimalType, textColumn(text))
+		})
+	}
+
+	t.Run("array element", func(t *testing.T) {
+		decimal, err := types.ParseDecimal("0.0000001")
+		require.NoError(t, err)
+		requireReplayedInsert(t, []any{[]*types.Decimal{decimal, nil}}, decimalArrayType, textColumn("{0.0000001,NULL}"))
+	})
+}

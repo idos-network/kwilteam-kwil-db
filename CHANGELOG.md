@@ -410,6 +410,28 @@ version 0.10.1). Upstream history before that point isn't listed here.
   execution, the app hash and the changeset format don't change, so validators
   don't have to upgrade together. Don't mix versions while a migration collects
   changesets: nodes would write different changesets for such rows.
+- Replaying the changesets of a network migration keeps arrays with a NULL
+  element and small `numeric` values:
+  - A changeset with a `numeric[]` or `uuid[]` value that holds a NULL element
+    crashed the node that replayed it, and with it every other node of the new
+    network, in the same block. Now the value is replayed.
+  - A `numeric` value below 0.000001, in a column or as an array element, was
+    written into the changeset in scientific notation and replayed as 0. Now
+    the changeset carries PostgreSQL's own text and the value is replayed as
+    it is.
+
+  Array arguments of a query change too. `types.DecimalArray` writes a nil
+  element as NULL instead of panicking. An empty `types.DecimalArray`, and an
+  empty `uuid[]` or `numeric[]` in the inferred query mode
+  (`QueryModeInferredArgTypes`), are written as an empty array, not as SQL
+  NULL. Nothing in the node passes them, so block execution doesn't change. An
+  extension that passes one stored NULL before and stores `{}` now.
+
+  This matters only for a network migration. Block execution and the app hash
+  don't change, so validators don't have to upgrade together. All nodes of a
+  new network need this version before a migration starts. Don't mix versions
+  while a migration collects changesets: old and new nodes would write
+  different bytes for a `numeric` value.
 
 ### Security
 

@@ -651,15 +651,13 @@ type DecimalArray []*Decimal
 
 // Value implements the driver.Valuer interface.
 func (da DecimalArray) Value() (driver.Value, error) {
-	var res []string
-	for _, d := range da {
-		var val string
-		if d.dec.Form == apd.NaN {
-			val = `NULL`
-		} else {
-			val = d.dec.String()
+	res := make([]*string, len(da))
+	for i, d := range da {
+		if d == nil || d.NaN() {
+			continue
 		}
-		res = append(res, val)
+		val := d.dec.String()
+		res[i] = &val
 	}
 
 	return res, nil
