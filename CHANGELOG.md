@@ -110,6 +110,26 @@ version 0.10.1). Upstream history before that point isn't listed here.
   versions disagree on the first block with a write. A node can't replay blocks from before the upgrade (block sync from
   genesis, for example) and halts on the first one with a write; start new
   nodes from a snapshot taken after the upgrade.
+- The validator set hash in the block header covers the identifier, key type
+  and power of every validator. It looked the validators up by the wrong key,
+  so it covered only how many there are, and a node accepted the hash of any
+  other set of the same size. A block built on another validator set than the
+  node's own is now rejected with `validator set hash mismatch`. Votes and
+  commit certificates were already checked against the node's own set.
+
+  This changes consensus, with no activation height:
+  - All nodes, sentries and partner operators' nodes too, switch at the same
+    height and in the same window, with the steps of the chain ID entry above
+    (#79). Upgraded and older nodes reject each other's blocks with `validator
+    set hash mismatch`.
+  - A node can't sync or replay blocks from before the upgrade; new nodes
+    start from a snapshot taken after it.
+  - It must ship in the same release as block version 1 (#79). That release
+    drops the vote locks written before the upgrade because their block version
+    is older. Released later, a version 1 vote lock for a proposal that wasn't
+    committed would stay, and the validators that voted for it would refuse
+    every other block at that height, while the leader's recorded proposal
+    fails on the old hash.
 
 ### Fixed
 
