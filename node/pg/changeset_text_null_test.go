@@ -19,7 +19,7 @@ func nullColumn() *pglogrepl.TupleDataColumn {
 	return &pglogrepl.TupleDataColumn{DataType: pglogrepl.TupleDataTypeNull}
 }
 
-// captureTuple converts a replicated row whose columns c0, c1, ... all have the given type.
+// Columns are named c0, c1, ... in order.
 func captureTuple(t *testing.T, columnType *datatype, columns ...*pglogrepl.TupleDataColumn) (*Relation, []*TupleColumn) {
 	t.Helper()
 

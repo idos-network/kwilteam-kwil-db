@@ -1068,7 +1068,7 @@ func Test_Changesets(t *testing.T) {
 			val2:      *mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d2"),
 			arrayVal2: types.UUIDArray{mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d2"), mustParseUUID("3146857c-8671-4f4e-99bd-fcc621f9d3d2")},
 		},
-		&changesetTestcase[int64]{ // empty arrays
+		&changesetTestcase[int64]{
 			datatype:  "int8",
 			val:       1,
 			arrayVal:  toPtrSlice([]int64{1, 2}),
