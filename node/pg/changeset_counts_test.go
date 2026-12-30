@@ -75,7 +75,7 @@ func TestChangesetCountsAreCheckedBeforeAllocation(t *testing.T) {
 		byteOrder   binary.ByteOrder
 		decode      func([]byte) error
 	}{
-		{"old columns of an entry", 10, 6, binary.LittleEndian, new(ChangesetEntry).UnmarshalBinary},
+		{"old columns of an entry", 14, 6, binary.LittleEndian, new(ChangesetEntry).UnmarshalBinary},
 		{"new columns of an entry", 15, 10, binary.LittleEndian, new(ChangesetEntry).UnmarshalBinary},
 		{"columns of a relation", 14, 10, binary.BigEndian, new(Relation).UnmarshalBinary},
 		{"columns of a tuple", 10, 6, binary.BigEndian, new(Tuple).UnmarshalBinary},
