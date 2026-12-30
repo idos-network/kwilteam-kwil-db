@@ -692,6 +692,27 @@ version 0.10.1). Upstream history before that point isn't listed here.
   This matters only on a network whose genesis sets migration heights. Block
   execution of valid changesets, the app hash and the changeset format don't
   change, so validators don't have to upgrade together.
+- A network migration applies a changeset only when it is complete. Before, a
+  changeset with a missing chunk, or with 1 to 4 leftover bytes at its end, was
+  applied as if it were complete and its chunks were deleted, so the new network
+  lacked rows without an error.
+  - An approved chunk is refused when its index isn't below its number of
+    chunks, when that number is above 2147483647, or when it differs from the
+    number stored for the height. Before, such a chunk could be counted in place
+    of a missing one. A refused chunk is logged and dropped, and the block goes
+    on; the migration waits at that height until all its chunks are there.
+  - A changeset with a missing chunk or leftover bytes fails the block, and
+    nothing of it is written. Validators log the error and stay up; the leader
+    stops with the error. No block is produced until the migration data is
+    repaired.
+  - A migration whose last block has no changes can finish. Before, that block
+    failed.
+
+  This matters only on a network whose genesis sets migration heights. Block
+  execution of valid changesets, the app hash and the changeset format don't
+  change, and there is no activation height. All validators of the receiving
+  network must run this version before a migration starts, because older and
+  upgraded nodes would store different chunks.
 - Migration replay refuses a changeset that names a schema other than a
   namespace of the receiving chain: the node's own schemas, those of PostgreSQL
   and `info`. The block fails with `changeset at height <height> names schema

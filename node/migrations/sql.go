@@ -207,8 +207,8 @@ var (
 	// insertChangesetMetadataSQL is the sql query used to insert changeset metadata.
 	insertChangesetMetadataSQL = `INSERT INTO ` + migrationsSchemaName + `.changesets_metadata (height, total_chunks, received, prev_height) VALUES ($1, $2, $3, $4) ON CONFLICT (height) DO NOTHING;`
 
-	// updateChangesetMetadataSQL is the sql query used to update changeset metadata.
-	updateChangesetMetadataSQL = `UPDATE ` + migrationsSchemaName + `.changesets_metadata SET received = received + 1 WHERE height = $1;`
+	// updateChangesetMetadataSQL counts a received chunk, only if it declares the total stored for its height.
+	updateChangesetMetadataSQL = `UPDATE ` + migrationsSchemaName + `.changesets_metadata SET received = received + 1 WHERE height = $1 AND total_chunks = $2;`
 
 	// deleteChangesetMetadataSQL is the sql query used to delete changeset metadata.
 	deleteChangesetMetadataSQL = `DELETE FROM ` + migrationsSchemaName + `.changesets_metadata WHERE height = $1;`
@@ -389,6 +389,9 @@ func getChangeset(ctx context.Context, db sql.Executor, height int64, index int6
 	}
 
 	row := res.Rows[0]
+	if row[0] == nil { // the empty changeset of an end height is stored as NULL
+		return nil, nil
+	}
 	changeset, ok := row[0].([]byte)
 	if !ok {
 		return nil, fmt.Errorf("internal bug: changeset is not a byte slice")
