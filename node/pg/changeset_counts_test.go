@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"encoding/binary"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,27 +17,82 @@ func TestChangesetCounts(t *testing.T) {
 		require.Error(t, new(Tuple).UnmarshalBinary(data))
 	})
 	t.Run("delete ends with zero new columns", func(t *testing.T) {
-		entry := ChangesetEntry{OldTuple: []*TupleColumn{{ValueType: NullValue}}}
-		data, err := entry.MarshalBinary()
-		require.NoError(t, err)
+		data := encodedDelete(t)
 		var decoded ChangesetEntry
 		require.NoError(t, decoded.UnmarshalBinary(data))
 		require.Len(t, decoded.OldTuple, 1)
 		require.Empty(t, decoded.NewTuple)
+		require.Equal(t, CSEntryKindDelete, decoded.Kind())
+	})
+	t.Run("incomplete entry", func(t *testing.T) {
+		require.Error(t, new(ChangesetEntry).UnmarshalBinary(make([]byte, 6)))
+		data := encodedDelete(t)
 		for n := range data {
-			require.Error(t, new(ChangesetEntry).UnmarshalBinary(data[:n]))
+			require.Error(t, new(ChangesetEntry).UnmarshalBinary(data[:n]), "first %d bytes", n)
 		}
 	})
 	t.Run("incomplete relation", func(t *testing.T) {
-		rel := Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "c", Type: types.TextType}}}
-		data, err := rel.MarshalBinary()
-		require.NoError(t, err)
-		for n := range 16 {
-			require.Error(t, new(Relation).UnmarshalBinary(data[:n]))
+		require.Error(t, new(Relation).UnmarshalBinary(make([]byte, 6)))
+		require.Error(t, new(Relation).UnmarshalBinary(make([]byte, 10)))
+		data := encodedRelation(t)
+		for n := range data {
+			require.Error(t, new(Relation).UnmarshalBinary(data[:n]), "first %d bytes", n)
 		}
-		binary.BigEndian.PutUint32(data[12:], 4)
+	})
+	t.Run("relation with fewer columns than it claims", func(t *testing.T) {
+		data := encodedRelation(t)
+		const columnCountOffset = 12 // version, "s" and "t" with their lengths
+		binary.BigEndian.PutUint32(data[columnCountOffset:], 4)
 		require.Error(t, new(Relation).UnmarshalBinary(data))
 	})
+}
+
+func encodedDelete(t *testing.T) []byte {
+	t.Helper()
+
+	data, err := ChangesetEntry{OldTuple: []*TupleColumn{{ValueType: NullValue}}}.MarshalBinary()
+	require.NoError(t, err)
+	return data
+}
+
+func encodedRelation(t *testing.T) []byte {
+	t.Helper()
+
+	relation := Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "c", Type: types.TextType}}}
+	data, err := relation.MarshalBinary()
+	require.NoError(t, err)
+	return data
+}
+
+func TestChangesetCountsAreCheckedBeforeAllocation(t *testing.T) {
+	const claimed = 1 << 24
+	const maxAllocated = 1 << 20
+
+	for _, tc := range []struct {
+		name        string
+		size        int
+		countOffset int
+		byteOrder   binary.ByteOrder
+		decode      func([]byte) error
+	}{
+		{"old columns of an entry", 10, 6, binary.LittleEndian, new(ChangesetEntry).UnmarshalBinary},
+		{"new columns of an entry", 15, 10, binary.LittleEndian, new(ChangesetEntry).UnmarshalBinary},
+		{"columns of a relation", 14, 10, binary.BigEndian, new(Relation).UnmarshalBinary},
+		{"columns of a tuple", 10, 6, binary.BigEndian, new(Tuple).UnmarshalBinary},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := make([]byte, tc.size)
+			tc.byteOrder.PutUint32(data[tc.countOffset:], claimed)
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err := tc.decode(data)
+			runtime.ReadMemStats(&after)
+
+			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(maxAllocated))
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestRelationColumnNeedsType(t *testing.T) {
@@ -77,6 +133,7 @@ func TestEntryMatchesColumnCountOfRelation(t *testing.T) {
 func FuzzChangesetDecoders(f *testing.F) {
 	f.Add([]byte{})
 	f.Add(make([]byte, 6))
+	f.Add(make([]byte, 10))
 	f.Add(make([]byte, 14))
 	for _, v := range []interface{ MarshalBinary() ([]byte, error) }{
 		&Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "c", Type: types.TextType}}},
