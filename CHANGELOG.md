@@ -623,6 +623,17 @@ version 0.10.1). Upstream history before that point isn't listed here.
   is no activation height. Roll it out to all validators together. A node
   replaying blocks from before the upgrade gets a different app hash if such a
   statement ran then; start new nodes from a snapshot taken after the upgrade.
+- Migration replay quotes the schema, table and column names in the statements
+  it builds from a changeset, and refuses relation metadata with a name that is
+  empty, longer than 63 bytes, not valid UTF-8 or contains a NUL byte. Before, a
+  name with capitals, a quote or a reserved word changed what the statement did
+  or made it fail.
+
+  This matters only on a chain that applies the changesets of a network
+  migration. For the lowercase names the engine creates, replay writes the same
+  rows, so block execution and the app hash don't change and there is no
+  activation height. Upgrade all validators of the receiving chain before a
+  migration starts.
 
 ## 0.12.4 - 2026-11-27
 
