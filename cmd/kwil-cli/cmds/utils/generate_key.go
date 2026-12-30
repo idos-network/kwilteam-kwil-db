@@ -3,6 +3,8 @@ package utils
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -44,7 +46,7 @@ func generateKeyCmd() *cobra.Command {
 			}
 
 			if out != "" {
-				full, err := writeToFile(out, []byte(hex.EncodeToString(pk.Bytes())+"\n"))
+				full, err := writePrivateKeyFile(out, []byte(hex.EncodeToString(pk.Bytes())+"\n"))
 				if err != nil {
 					return display.PrintErr(cmd, err)
 				}
@@ -68,7 +70,7 @@ func generateKeyCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&out, "out", "o", "", "Output file for the generated key pair.")
+	cmd.Flags().StringVarP(&out, "out", "o", "", "New file for the private key. The path must not already exist.")
 
 	return cmd
 }
@@ -115,12 +117,30 @@ func (p *privateKeyRes) MarshalText() (text []byte, err error) {
 	return bts, nil
 }
 
-// writeToFile exands the path and writes the private key to the file.
-func writeToFile(path string, data []byte) (string, error) {
+// writePrivateKeyFile refuses an existing path, because an existing file would keep its permissions.
+func writePrivateKeyFile(path string, data []byte) (string, error) {
 	path, err := helpers.ExpandPath(path)
 	if err != nil {
 		return "", err
 	}
 
-	return path, os.WriteFile(path, data, 0644)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if err := writeKeyAndClose(file, path, data); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func writeKeyAndClose(file io.WriteCloser, path string, data []byte) error {
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr == nil && closeErr == nil {
+		return nil
+	}
+
+	// A partial key file would make the next run refuse the path.
+	return errors.Join(writeErr, closeErr, os.Remove(path))
 }
