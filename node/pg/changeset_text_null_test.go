@@ -82,7 +82,7 @@ func TestReplayMatchesOldTextNullByValue(t *testing.T) {
 
 		db := &recordExec{}
 		require.NoError(t, update.ApplyChangesetEntry(context.Background(), db, relation))
-		require.Equal(t, "UPDATE ds_x.notes SET c0 = $1, c1 = $2 WHERE c0 = $3 AND c1 = $4", db.stmt)
+		require.Equal(t, `UPDATE "ds_x"."notes" SET "c0" = $1, "c1" = $2 WHERE "c0" = $3 AND "c1" = $4`, db.stmt)
 		require.Equal(t, []any{"id-1", "next", "id-1", "NULL"}, db.args)
 	})
 
@@ -91,7 +91,7 @@ func TestReplayMatchesOldTextNullByValue(t *testing.T) {
 
 		db := &recordExec{}
 		require.NoError(t, deletion.ApplyChangesetEntry(context.Background(), db, relation))
-		require.Equal(t, "DELETE FROM ds_x.notes WHERE c0 = $1 AND c1 = $2", db.stmt)
+		require.Equal(t, `DELETE FROM "ds_x"."notes" WHERE "c0" = $1 AND "c1" = $2`, db.stmt)
 		require.Equal(t, []any{"id-1", "NULL"}, db.args)
 	})
 }
