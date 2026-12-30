@@ -675,6 +675,20 @@ version 0.10.1). Upstream history before that point isn't listed here.
   This matters only on a network whose genesis sets migration heights. Block
   execution of valid changesets, the app hash and the changeset format don't
   change, so validators don't have to upgrade together.
+- The admin commands no longer send the admin password over plain HTTP to a
+  remote host. An address without a scheme means `http://`, so
+  `-s <host>:8584 --pass ...` sent it in clear. Such a command now fails before
+  it connects.
+  - With a password, use an `https://` address, a UNIX socket or a loopback IP
+    such as `127.0.0.1`. `localhost` is refused, because a name can resolve to
+    another host. A password written into the address counts too, and any `@`
+    in the address counts as one. Percent-encode special characters in it.
+  - TLS files (`--authrpc-cert`, `--tlskey`, `--tlscert`) need an `https://`
+    address. Before, they were ignored without one.
+  - Redirects are not followed.
+
+  Client only: the node, block execution and the app hash don't change, so
+  validators don't have to upgrade together.
 
 ## 0.12.4 - 2026-11-27
 
