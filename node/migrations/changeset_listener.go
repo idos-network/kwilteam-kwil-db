@@ -340,6 +340,9 @@ func (r *chunkReader) Read(ctx context.Context, eventStore listeners.EventStore,
 		if err != nil {
 			return nil, err
 		}
+		if len(bts) == 0 {
+			return nil, fmt.Errorf("stored changeset chunk is missing: height %d, chunk %d", r.height, r.chunkIdx)
+		}
 
 		r.data = append(r.data, bts...)
 		r.chunkIdx++

@@ -190,3 +190,23 @@ func TestChunkCountMustMatchSizes(t *testing.T) {
 	require.Error(t, listener.retrieveChangesets(context.Background()))
 	require.Empty(t, store.events)
 }
+
+func TestMissingStoredChunk(t *testing.T) {
+	ctx := context.Background()
+	listener, store := newTestListener(t, &oldChain{}, defaultEventSize)
+	changeset, chunks, _ := testChangeset(5_000_000)
+	const missingChunk = 1
+	for i, chunk := range chunks {
+		if i != missingChunk {
+			require.NoError(t, setChangesetChunk(ctx, store, testHeight, uint64(i), chunk))
+		}
+	}
+
+	err := listener.addChangesetEvent(ctx, testHeight, int64(len(chunks)), int64(len(changeset)))
+
+	require.ErrorContains(t, err, "height 9")
+	require.ErrorContains(t, err, "chunk 1")
+	require.Empty(t, store.events)
+	require.Len(t, store.data, len(chunks)-1)
+	require.NotContains(t, store.data, string(lastChangesetKey))
+}
