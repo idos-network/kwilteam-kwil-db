@@ -135,12 +135,13 @@ func prepareHTTPDialerURL(target string) (*neturl.URL, dialerFunc, error) {
 	return parsedURL, dialer, nil
 }
 
-// NewClient creates a new admin client. The target arg is usually either
+// NewClient creates a new admin client . The target arg is usually either
 // "127.0.0.1:8584" or "/path/to/socket.socket". The scheme http:// or https://
 // may be included, to dictate if TLS is required or not. If no scheme is given,
-// http:// is assumed. TLS files require an explicit https:// URL. Without
-// TLS, passwords are limited to UNIX sockets and literal loopback IPs. The endpoint path
+// http:// is assumed. UNIX socket transport may not use TLS. The endpoint path
 // is a separate argument to distinguish it from the UNIX socket file path.
+// TLS files, and a password for anything but a UNIX socket or a loopback IP,
+// need an https:// target.
 //
 // For example,
 //
@@ -153,29 +154,26 @@ func NewClient(ctx context.Context, target string, opts ...Opt) (*AdminClient, e
 		opt(c)
 	}
 
-	trans := defaultTransport()
+	trans := defaultTransport() // http.DefaultTransport.(*http.Transport) // http.RoundTripper
 
 	// Validate and standardize the URL, and make a dialer if a unix socket.
 	targetURL, dialer, err := prepareHTTPDialerURL(target)
 	if err != nil {
 		return nil, fmt.Errorf("bad url: %w", err)
 	}
-	if targetURL.User != nil {
-		return nil, errors.New("admin URL must not contain userinfo")
-	}
 	if targetURL.Scheme != "https" {
 		if c.kwildCertFile != "" || c.clientKeyFile != "" || c.clientCertFile != "" {
-			return nil, errors.New("admin TLS files require an https:// address")
+			return nil, errors.New("TLS files need an https:// address")
 		}
-		if c.pass != "" && dialer == nil && !net.ParseIP(targetURL.Hostname()).IsLoopback() {
-			return nil, errors.New("admin password requires https://, a loopback IP or a UNIX socket")
+		hasPassword := c.pass != "" || targetURL.User != nil
+		isUnixSocket := dialer != nil
+		// A host name, localhost included, can resolve to a remote address.
+		isLoopbackIP := net.ParseIP(targetURL.Hostname()).IsLoopback()
+		if hasPassword && !isUnixSocket && !isLoopbackIP {
+			return nil, errors.New("the admin password is sent over plain HTTP only to a UNIX socket or a loopback IP such as 127.0.0.1; use https:// for any other address")
 		}
 	}
-	if dialer != nil || (targetURL.Scheme == "http" && c.pass != "") {
-		// Authorized cleartext requests must stay local.
-		trans.Proxy = nil
-	}
-	trans.DialContext = dialer // nil for TCP
+	trans.DialContext = dialer // remains nil for non-unix
 
 	// This http.Transport's TLS config does not mean it will use TLS. The
 	// scheme dictates that. But append RootCAs and client Certificates if
@@ -206,9 +204,9 @@ func NewClient(ctx context.Context, target string, opts ...Opt) (*AdminClient, e
 	cl := adminjson.NewClient(targetURL,
 		rpcclient.WithHTTPClient(&http.Client{
 			Transport: trans,
-			// Never forward admin credentials or actions to a redirect target.
+			// A redirect can lead from https to plain http, with the password.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("admin RPC redirects are disabled")
+				return errors.New("the admin client does not follow redirects")
 			},
 		}),
 		rpcclient.WithLogger(c.log),
