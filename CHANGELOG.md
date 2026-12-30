@@ -435,6 +435,13 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
 ### Security
 
+- `kwil-cli utils generate-key --out` creates the key file with mode 0600 and
+  refuses a path that already exists, also a symlink. Before, the file had mode
+  0644, readable by every user of the host, and an existing file was replaced
+  and kept its mode. Key files written by older versions keep their mode: run
+  `chmod 600 <key-file>` on them. A script that wrote to the same path twice
+  must remove the file first. Only kwil-cli changes; nodes, block execution and
+  the app hash don't.
 - Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
   one response of under 1 MB added thousands of attacker-chosen peers.
   (CO48-97, #65)
