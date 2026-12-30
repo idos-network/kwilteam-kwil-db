@@ -791,6 +791,8 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 	return nil
 }
 
+// PostgreSQL's own limit. validation.MAX_IDENT_NAME_LENGTH is lower and has changed
+// over time, so a chain being migrated can have longer names.
 const postgresMaxIdentifierBytes = 63
 
 // PostgreSQL truncates longer identifiers and pgx strips NULs, so such a name would resolve to a different object.
