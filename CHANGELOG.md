@@ -461,11 +461,13 @@ version 0.10.1). Upstream history before that point isn't listed here.
 - `kwil-cli configure` and the gateway sign-in create `config.json` (private key)
   and `auth.json` (session cookies) with mode 0600, and a new config folder with
   0700. Before, they were 0644 and 0755, readable by every user of the host. An
-  existing file is set to 0600 the next time kwil-cli writes it; until then, run
-  `chmod 600 ~/.kwil-cli/config.json ~/.kwil-cli/auth.json`. An existing folder
-  keeps its mode: run `chmod 700 ~/.kwil-cli`. A file that kwil-cli can't make
-  private, because it belongs to another user, is now refused with an error.
-  Only kwil-cli changes; nodes, block execution and the app hash don't.
+  existing `config.json` is set to 0600 the next time `kwil-cli configure` runs,
+  and an existing `auth.json` the next time kwil-cli opens it, also only to read
+  it; until then, run `chmod 600 ~/.kwil-cli/config.json ~/.kwil-cli/auth.json`.
+  An existing folder keeps its mode: run `chmod 700 ~/.kwil-cli`. A file that
+  kwil-cli can't make private, for example because it belongs to another user,
+  is now refused with an error. Only kwil-cli changes; nodes, block execution
+  and the app hash don't.
 - Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
   one response of under 1 MB added thousands of attacker-chosen peers.
   (CO48-97, #65)
