@@ -623,6 +623,17 @@ version 0.10.1). Upstream history before that point isn't listed here.
   is no activation height. Roll it out to all validators together. A node
   replaying blocks from before the upgrade gets a different app hash if such a
   statement ran then; start new nodes from a snapshot taken after the upgrade.
+- A network migration checks which relation a changeset entry refers to. Before,
+  an entry that referred to a relation the changeset didn't declare crashed
+  every node with a panic when the block applied it. Now the block fails with
+  `invalid relation index <index> for <count> relations at height <height>`,
+  and nothing of that changeset is written. Validators log the error and stay
+  up; the leader stops with the error. No block is produced until the migration
+  data is repaired.
+
+  This matters only on a network whose genesis sets migration heights. Block
+  execution of valid changesets, the app hash and the changeset format don't
+  change, so validators don't have to upgrade together.
 
 ## 0.12.4 - 2026-11-27
 
