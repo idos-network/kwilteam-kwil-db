@@ -12,11 +12,13 @@ import (
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 )
 
+const replayedNamespace = "sample"
+
 // chunkTx stands in for Postgres, so the test runs in the plain unit-test pass.
 type chunkTx struct {
 	chunks      map[int64][]byte
 	storedTotal int64
-	statements  []string // all but the reads of chunks
+	statements  []string // all but the reads of chunks and namespaces
 	commits     int
 	rolledBack  bool
 }
@@ -25,12 +27,15 @@ func (tx *chunkTx) BeginTx(context.Context) (sql.Tx, error) { return tx, nil }
 func (tx *chunkTx) Commit(context.Context) error            { tx.commits++; return nil }
 func (tx *chunkTx) Rollback(context.Context) error          { tx.rolledBack = tx.commits == 0; return nil }
 func (tx *chunkTx) Execute(_ context.Context, stmt string, args ...any) (*sql.ResultSet, error) {
-	if stmt == getChangesetsSQL {
+	switch stmt {
+	case getChangesetsSQL:
 		chunk, found := tx.chunks[args[1].(int64)]
 		if !found {
 			return &sql.ResultSet{}, nil
 		}
 		return &sql.ResultSet{Rows: [][]any{{chunk}}}, nil
+	case getNamespacesSQL:
+		return &sql.ResultSet{Rows: [][]any{{replayedNamespace}}}, nil
 	}
 
 	tx.statements = append(tx.statements, stmt)
@@ -43,7 +48,7 @@ func (tx *chunkTx) Execute(_ context.Context, stmt string, args ...any) (*sql.Re
 func oneRowChangeset(t *testing.T) []byte {
 	var buf bytes.Buffer
 	require.NoError(t, pg.StreamElement(&buf, &pg.Relation{
-		Schema: "sample", Table: "items", Columns: []*pg.Column{{Name: "label", Type: types.TextType}},
+		Schema: replayedNamespace, Table: "items", Columns: []*pg.Column{{Name: "label", Type: types.TextType}},
 	}))
 	require.NoError(t, pg.StreamElement(&buf, &pg.ChangesetEntry{
 		NewTuple: []*pg.TupleColumn{{ValueType: pg.NullValue}},
