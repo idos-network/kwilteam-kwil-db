@@ -11,8 +11,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5"
 	"github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 )
@@ -199,9 +201,16 @@ func (ce *ChangesetEntry) UnmarshalBinary(data []byte) error {
 
 	offset := int(rd.Size()) - rd.Len() // rd.Seek(0, io.SeekCurrent)
 
+	// Reserve both count fields, even when either tuple is empty.
+	if len(data)-offset < 8 {
+		return errors.New("unexpected end of data")
+	}
 	numOld := binary.LittleEndian.Uint32(data[offset:])
 	offset += 4
 
+	if uint64(numOld) > uint64((len(data)-offset-4)/tupleColumnHeaderSize) {
+		return errors.New("invalid old tuple count")
+	}
 	ce.OldTuple = make([]*TupleColumn, numOld)
 	for i := range ce.OldTuple {
 		if offset >= len(data) {
@@ -216,13 +225,16 @@ func (ce *ChangesetEntry) UnmarshalBinary(data []byte) error {
 		offset += ce.OldTuple[i].SerializeSize()
 	}
 
-	if offset+4 >= len(data) {
+	if len(data)-offset < 4 {
 		return errors.New("unexpected end of data")
 	}
 
 	numNew := binary.LittleEndian.Uint32(data[offset:])
 	offset += 4
 
+	if uint64(numNew) > uint64((len(data)-offset)/tupleColumnHeaderSize) {
+		return errors.New("invalid new tuple count")
+	}
 	ce.NewTuple = make([]*TupleColumn, numNew)
 	for i := range ce.NewTuple {
 		if offset >= len(data) {
@@ -245,6 +257,9 @@ func (ce *ChangesetEntry) UnmarshalBinary(data []byte) error {
 }
 
 func (ce *ChangesetEntry) ApplyChangesetEntry(ctx context.Context, tx sql.DB, relation *Relation) error {
+	if relation.Schema == "" {
+		return errors.New("changeset replay requires a schema")
+	}
 	switch ce.Kind() {
 	case CSEntryKindInsert:
 		return ce.applyInserts(ctx, tx, relation)
@@ -287,6 +302,9 @@ func decodeTuple(cols []*TupleColumn, relation *Relation) ([]any, error) {
 	if cols == nil {
 		return nil, nil
 	}
+	if len(cols) > 0 && len(cols) != len(relation.Columns) {
+		return nil, fmt.Errorf("tuple has %d columns, relation %s has %d", len(cols), relation, len(relation.Columns))
+	}
 
 	values := make([]any, len(cols))
 	for i, col := range cols {
@@ -319,16 +337,16 @@ func (c *ChangesetEntry) applyInserts(ctx context.Context, tx sql.DB, rel *Relat
 		return fmt.Errorf("relation %s.%s has no columns", rel.Schema, rel.Table)
 	}
 
-	columnStr = rel.Columns[0].Name
+	columnStr = pgx.Identifier{rel.Columns[0].Name}.Sanitize()
 	placeholderStr = "$1"
 	for i := 1; i < len(rel.Columns); i++ {
-		columnStr += ", " + rel.Columns[i].Name
+		columnStr += ", " + pgx.Identifier{rel.Columns[i].Name}.Sanitize()
 		placeholderStr += ", $" + strconv.Itoa(i+1)
 	}
 
 	// Conflict resolution: DO NOTHING
 	// Any conflicts will be ignored, in favor of whatever already exists on the new network.
-	insertSql := fmt.Sprintf("INSERT INTO %s.%s (%s) VALUES (%s) ON CONFLICT DO NOTHING", rel.Schema, rel.Table, columnStr, placeholderStr)
+	insertSql := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", pgx.Identifier{rel.Schema, rel.Table}.Sanitize(), columnStr, placeholderStr)
 
 	_, newVals, err := c.DecodeTuples(rel)
 	if err != nil {
@@ -375,7 +393,7 @@ func (c *ChangesetEntry) applyUpdates(ctx context.Context, tx sql.DB, rel *Relat
 		if IsUnchanged(newVals[i]) {
 			continue
 		}
-		assignments = append(assignments, fmt.Sprintf("%s = $%d", col.Name, len(setArgs)+1))
+		assignments = append(assignments, fmt.Sprintf("%s = $%d", pgx.Identifier{col.Name}.Sanitize(), len(setArgs)+1))
 		setArgs = append(setArgs, newVals[i])
 	}
 	if len(assignments) == 0 {
@@ -387,7 +405,7 @@ func (c *ChangesetEntry) applyUpdates(ctx context.Context, tx sql.DB, rel *Relat
 	// Else, discard the update in favor of whatever data exists on the new network.
 	// Unchanged TOAST columns have no old image to compare, so they are left out.
 	var updateSql strings.Builder
-	fmt.Fprintf(&updateSql, "UPDATE %s.%s SET %s WHERE ", rel.Schema, rel.Table, strings.Join(assignments, ", "))
+	fmt.Fprintf(&updateSql, "UPDATE %s SET %s WHERE ", pgx.Identifier{rel.Schema, rel.Table}.Sanitize(), strings.Join(assignments, ", "))
 
 	var oldArgs []any
 	placeholder := len(setArgs) + 1
@@ -401,9 +419,9 @@ func (c *ChangesetEntry) applyUpdates(ctx context.Context, tx sql.DB, rel *Relat
 		}
 		wrotePred = true
 		if v == nil {
-			fmt.Fprintf(&updateSql, "%s IS NULL", rel.Columns[i].Name)
+			fmt.Fprintf(&updateSql, "%s IS NULL", pgx.Identifier{rel.Columns[i].Name}.Sanitize())
 		} else {
-			fmt.Fprintf(&updateSql, "%s = $%d", rel.Columns[i].Name, placeholder)
+			fmt.Fprintf(&updateSql, "%s = $%d", pgx.Identifier{rel.Columns[i].Name}.Sanitize(), placeholder)
 			oldArgs = append(oldArgs, v)
 			placeholder++
 		}
@@ -425,7 +443,7 @@ func (ce *ChangesetEntry) applyDeletes(ctx context.Context, tx sql.DB, rel *Rela
 	}
 
 	var deleteSql strings.Builder
-	fmt.Fprintf(&deleteSql, "DELETE FROM %s.%s WHERE ", rel.Schema, rel.Table)
+	fmt.Fprintf(&deleteSql, "DELETE FROM %s WHERE ", pgx.Identifier{rel.Schema, rel.Table}.Sanitize())
 
 	record, _, err := ce.DecodeTuples(rel)
 	if err != nil {
@@ -444,9 +462,9 @@ func (ce *ChangesetEntry) applyDeletes(ctx context.Context, tx sql.DB, rel *Rela
 		}
 		wrotePred = true
 		if v == nil {
-			fmt.Fprintf(&deleteSql, "%s IS NULL", rel.Columns[i].Name)
+			fmt.Fprintf(&deleteSql, "%s IS NULL", pgx.Identifier{rel.Columns[i].Name}.Sanitize())
 		} else {
-			fmt.Fprintf(&deleteSql, "%s = $%d", rel.Columns[i].Name, cnt)
+			fmt.Fprintf(&deleteSql, "%s = $%d", pgx.Identifier{rel.Columns[i].Name}.Sanitize(), cnt)
 			args = append(args, v)
 			cnt++
 		}
@@ -735,26 +753,30 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 		return fmt.Errorf("unknown version %d", ver)
 	}
 	offset := 2
-	schemaLen := int(binary.BigEndian.Uint32(data[offset:]))
+	schemaLen := binary.BigEndian.Uint32(data[offset:])
 	offset += 4
-	if offset+schemaLen > len(data) {
+	if len(data)-offset < 4 || uint64(schemaLen) > uint64(len(data)-offset-4) {
 		return errors.New("insufficient data")
 	}
-	r.Schema = string(data[offset : offset+schemaLen])
-	offset += schemaLen
+	r.Schema = string(data[offset : offset+int(schemaLen)])
+	offset += int(schemaLen)
 
-	tableLen := int(binary.BigEndian.Uint32(data[offset:]))
+	tableLen := binary.BigEndian.Uint32(data[offset:])
 	offset += 4
-	if offset+tableLen > len(data) {
+	if len(data)-offset < 4 || uint64(tableLen) > uint64(len(data)-offset-4) {
 		return errors.New("insufficient data")
 	}
-	r.Table = string(data[offset : offset+tableLen])
-	offset += tableLen
+	r.Table = string(data[offset : offset+int(tableLen)])
+	offset += int(tableLen)
 
 	colLen := binary.BigEndian.Uint32(data[offset:])
 	if colLen == math.MaxUint32 { // r.Columns = nil
+		r.Columns = nil
 		colLen = 0
 	} else {
+		if uint64(colLen) > uint64((len(data)-offset-4)/columnHeaderSize) {
+			return errors.New("insufficient data for relation columns")
+		}
 		r.Columns = make([]*Column, 0, colLen)
 	}
 	offset += 4
@@ -766,6 +788,9 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 		if err := col.UnmarshalBinary(data[offset:]); err != nil {
 			return err
 		}
+		if col.Type == nil {
+			return fmt.Errorf("relation column %q has no type", col.Name)
+		}
 		r.Columns = append(r.Columns, col)
 		offset += col.SerializeSize()
 	}
@@ -774,7 +799,25 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 		return fmt.Errorf("read %d bytes, expected %d", offset, ss)
 	}
 
+	// A schema can be absent in serialized metadata. Replay requires one.
+	if (r.Schema != "" && !validRelationIdentifier(r.Schema)) || !validRelationIdentifier(r.Table) {
+		return errors.New("invalid changeset relation name")
+	}
+	for _, col := range r.Columns {
+		if !validRelationIdentifier(col.Name) {
+			return errors.New("invalid changeset column name")
+		}
+	}
 	return nil
+}
+
+// PostgreSQL's own limit. validation.MAX_IDENT_NAME_LENGTH is lower and has changed
+// over time, so a chain being migrated can have longer names.
+const postgresMaxIdentifierBytes = 63
+
+// PostgreSQL truncates longer identifiers and pgx strips NULs, so such a name would resolve to a different object.
+func validRelationIdentifier(name string) bool {
+	return name != "" && len(name) <= postgresMaxIdentifierBytes && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
 }
 
 // Column is a column name and value.
@@ -803,7 +846,7 @@ func (c Column) MarshalBinary() ([]byte, error) {
 }
 
 func (c *Column) UnmarshalBinary(b []byte) error {
-	if len(b) < 6 {
+	if len(b) < columnHeaderSize {
 		return errors.New("invalid data")
 	}
 	ver := binary.BigEndian.Uint16(b[:2])
@@ -889,27 +932,29 @@ func (tup *Tuple) UnmarshalBinary(data []byte) error {
 	}
 	tup.RelationIdx = binary.BigEndian.Uint32(data[2:6])
 	numCols := binary.BigEndian.Uint32(data[6:10])
-	tup.Columns = make([]*TupleColumn, 0, numCols)
 	offset := 10
-	for {
-		if offset >= len(data) {
-			break
-		}
+	if uint64(numCols) > uint64((len(data)-offset)/tupleColumnHeaderSize) {
+		return errors.New("invalid tuple column count")
+	}
+	tup.Columns = make([]*TupleColumn, 0, numCols)
+	for range numCols {
 		col := &TupleColumn{}
 		if err := col.UnmarshalBinary(data[offset:]); err != nil {
 			return err
 		}
 		tup.Columns = append(tup.Columns, col)
 		offset += col.SerializeSize()
-		if len(tup.Columns) == int(numCols) {
-			break
-		}
 	}
 	if ss := tup.SerializeSize(); offset != ss { // bug, must match
 		return fmt.Errorf("read %d bytes, expected %d", offset, ss)
 	}
 	return nil
 }
+
+const (
+	columnHeaderSize      = 2 + 4     // version, name length
+	tupleColumnHeaderSize = 2 + 1 + 8 // version, value type, data length
+)
 
 // TupleColumn is a column within a tuple.
 type TupleColumn struct {
@@ -936,12 +981,11 @@ func (tc TupleColumn) MarshalBinary() ([]byte, error) {
 // SerializeSize returns the size of the serialized tuple column as serialized
 // via [MarshalBinary].
 func (tc TupleColumn) SerializeSize() int {
-	// 2 bytes for version, 1 byte for value type, 8 bytes for length, and the data
-	return 2 + 1 + 8 + len(tc.Data)
+	return tupleColumnHeaderSize + len(tc.Data)
 }
 
 func (tc *TupleColumn) UnmarshalBinary(data []byte) error {
-	if len(data) < 11 { // 2 + 1 + 8
+	if len(data) < tupleColumnHeaderSize {
 		return errors.New("invalid tuple column data")
 	}
 	ver := binary.BigEndian.Uint16(data[:2])

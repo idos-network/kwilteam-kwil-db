@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/big"
 	"time"
 
@@ -304,6 +305,10 @@ func applyChangeset(ctx context.Context, app *common.App, db sql.TxMaker, height
 			ce := &pg.ChangesetEntry{}
 			if err = ce.UnmarshalBinary(data); err != nil {
 				return err
+			}
+
+			if uint64(ce.RelationIdx) >= uint64(len(relations)) {
+				return fmt.Errorf("invalid relation index %d for %d relations at height %d", ce.RelationIdx, len(relations), height)
 			}
 
 			// apply the changeset entry
