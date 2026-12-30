@@ -163,6 +163,15 @@ func TestChangesetMigration(t *testing.T) {
 	err = applyChangeset(ctx, app, tx, int64(height), int64(totalChunks))
 	require.NoError(t, err)
 
+	// The listener sends an empty end height as one chunk without a body, which is stored as NULL.
+	emptyEndHeight := &changesetMigration{Height: height + 1, ChunkIdx: 0, TotalChunks: 1, Changeset: nil, PreviousBlock: height}
+	body, err := emptyEndHeight.MarshalBinary()
+	require.NoError(t, err)
+	var received changesetMigration
+	require.NoError(t, received.UnmarshalBinary(body))
+	require.NoError(t, insertInNestedTx(&received))
+	require.NoError(t, applyChangeset(ctx, app, tx, int64(received.Height), int64(received.TotalChunks)))
+
 	res, err := tx.Execute(ctx, "select * from ds_test.test", pg.QueryModeExec)
 	require.NoError(t, err)
 

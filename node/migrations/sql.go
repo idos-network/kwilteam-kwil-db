@@ -386,6 +386,9 @@ func getChangeset(ctx context.Context, db sql.Executor, height int64, index int6
 	}
 
 	row := res.Rows[0]
+	if row[0] == nil { // the empty changeset of an end height is stored as NULL
+		return nil, nil
+	}
 	changeset, ok := row[0].([]byte)
 	if !ok {
 		return nil, fmt.Errorf("internal bug: changeset is not a byte slice")

@@ -695,6 +695,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
     nothing of it is written. Validators log the error and stay up; the leader
     stops with the error. No block is produced until the migration data is
     repaired.
+  - A migration whose last block has no changes can finish. Before, that block
+    failed.
 
   This matters only on a network whose genesis sets migration heights. Block
   execution of valid changesets, the app hash and the changeset format don't
