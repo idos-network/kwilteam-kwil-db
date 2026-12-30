@@ -310,6 +310,8 @@ func applyChangeset(ctx context.Context, app *common.App, db sql.TxMaker, height
 			if uint64(ce.RelationIdx) >= uint64(len(relations)) {
 				return fmt.Errorf("invalid relation index %d for %d relations at height %d", ce.RelationIdx, len(relations), height)
 			}
+
+			// apply the changeset entry
 			if err = ce.ApplyChangesetEntry(ctx, tx, relations[ce.RelationIdx]); err != nil {
 				return err
 			}

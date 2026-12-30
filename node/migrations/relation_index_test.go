@@ -12,8 +12,7 @@ import (
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 )
 
-// Single-chunk transaction fixture. The real stream reader and entry application
-// run unchanged, including the deferred rollback after a successful commit.
+// relationTx stands in for Postgres, so the test runs in the plain unit-test pass.
 type relationTx struct {
 	chunk      []byte
 	writes     []string
@@ -33,37 +32,37 @@ func (tx *relationTx) Execute(_ context.Context, stmt string, _ ...any) (*sql.Re
 }
 
 func TestChangesetRelationIndex(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name        string
 		hasRelation bool
 		index       uint32
-		valid       bool
+		wantError   string
 	}{
-		{"no relation", false, 0, false},
-		{"one past end", true, 1, false},
-		{"maximum index", true, math.MaxUint32, false},
-		{"last valid index", true, 0, true},
+		{name: "no relation", hasRelation: false, index: 0, wantError: "invalid relation index 0 for 0 relations at height 1"},
+		{name: "one past end", hasRelation: true, index: 1, wantError: "invalid relation index 1 for 1 relations at height 1"},
+		{name: "maximum index", hasRelation: true, index: math.MaxUint32, wantError: "invalid relation index 4294967295 for 1 relations at height 1"},
+		{name: "last valid index", hasRelation: true, index: 0},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if tt.hasRelation {
+			if testCase.hasRelation {
 				require.NoError(t, pg.StreamElement(&buf, &pg.Relation{
 					Schema: "sample", Table: "items", Columns: []*pg.Column{{Name: "label", Type: types.TextType}},
 				}))
 			}
 			require.NoError(t, pg.StreamElement(&buf, &pg.ChangesetEntry{
-				RelationIdx: tt.index, NewTuple: []*pg.TupleColumn{{ValueType: pg.NullValue}},
+				RelationIdx: testCase.index, NewTuple: []*pg.TupleColumn{{ValueType: pg.NullValue}},
 			}))
 			tx := &relationTx{chunk: buf.Bytes()}
 			err := applyChangeset(context.Background(), nil, tx, 1, 1)
-			if tt.valid {
+			if testCase.wantError == "" {
 				require.NoError(t, err)
 				require.Len(t, tx.writes, 1)
 				require.Contains(t, tx.writes[0], "INSERT INTO ")
 				require.Equal(t, 1, tx.commits)
 				return
 			}
-			require.ErrorContains(t, err, "invalid relation index")
+			require.EqualError(t, err, testCase.wantError)
 			require.Empty(t, tx.writes)
 			require.Zero(t, tx.commits)
 			require.True(t, tx.rolledBack)
