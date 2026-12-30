@@ -148,12 +148,17 @@ func TestChangesetRechunk(t *testing.T) {
 }
 
 func TestChunkReaderDrainsRemainder(t *testing.T) {
+	const (
+		chunkIdx     = 0
+		storedChunks = 1
+		bytesAsked   = 4
+	)
 	ctx := context.Background()
 	store := &chunkEventStore{data: make(map[string][]byte)}
-	require.NoError(t, setChangesetChunk(ctx, store, testHeight, 0, []byte("end")))
-	r := newChunkReader(testHeight, 1)
+	require.NoError(t, setChangesetChunk(ctx, store, testHeight, chunkIdx, []byte("end")))
+	reader := newChunkReader(testHeight, storedChunks)
 	for _, want := range []string{"end", "", ""} {
-		got, err := r.Read(ctx, store, 4)
+		got, err := reader.Read(ctx, store, bytesAsked)
 		require.NoError(t, err)
 		require.Equal(t, want, string(got))
 	}
@@ -212,12 +217,18 @@ func TestMissingStoredChunk(t *testing.T) {
 }
 
 func TestEventLogHasSizeNotData(t *testing.T) {
+	const (
+		prevHeight  = 0
+		totalChunks = 1
+		chunkIdx    = 0
+		rowData     = "private row"
+	)
 	listener, _ := newTestListener(t, &oldChain{}, defaultEventSize)
 	var logged bytes.Buffer
 	listener.logger = log.New(log.WithWriter(&logged))
 
-	require.NoError(t, listener.addEvent(testHeight, 0, 1, 0, []byte("private row")))
+	require.NoError(t, listener.addEvent(testHeight, prevHeight, totalChunks, chunkIdx, []byte(rowData)))
 
-	require.Contains(t, logged.String(), "size=11")
-	require.NotContains(t, logged.String(), "private row")
+	require.Contains(t, logged.String(), fmt.Sprintf("size=%d ", len(rowData)))
+	require.NotContains(t, logged.String(), rowData)
 }
