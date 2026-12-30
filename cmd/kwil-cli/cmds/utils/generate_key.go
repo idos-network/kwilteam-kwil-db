@@ -117,44 +117,30 @@ func (p *privateKeyRes) MarshalText() (text []byte, err error) {
 	return bts, nil
 }
 
-// writePrivateKeyFile creates a private key file without replacing an existing key
-// or reusing an existing file's permissions.
+// writePrivateKeyFile refuses an existing path, because an existing file would keep its permissions.
 func writePrivateKeyFile(path string, data []byte) (string, error) {
 	path, err := helpers.ExpandPath(path)
 	if err != nil {
 		return "", err
 	}
 
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
 	}
-	return path, writeKeyAndClose(f, data)
+	if err := writeKeyAndClose(file, path, data); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
-type keyFile interface {
-	io.WriteCloser
-	Name() string
-	Stat() (os.FileInfo, error)
-}
-
-func writeKeyAndClose(f keyFile, data []byte) error {
-	created, statErr := f.Stat()
-	_, err := f.Write(data)
-	if err = errors.Join(err, f.Close()); err == nil {
+func writeKeyAndClose(file io.WriteCloser, path string, data []byte) error {
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr == nil && closeErr == nil {
 		return nil
 	}
 
-	// A partial export would block retry. Leave a replaced path alone.
-	if statErr != nil {
-		return errors.Join(err, statErr)
-	}
-	current, checkErr := os.Lstat(f.Name())
-	if checkErr != nil {
-		return errors.Join(err, checkErr)
-	}
-	if !os.SameFile(created, current) {
-		return err
-	}
-	return errors.Join(err, os.Remove(f.Name()))
+	// A partial key file would make the next run refuse the path.
+	return errors.Join(writeErr, closeErr, os.Remove(path))
 }

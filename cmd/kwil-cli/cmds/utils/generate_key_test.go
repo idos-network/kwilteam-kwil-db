@@ -52,11 +52,20 @@ func TestPrivateKeyFile(t *testing.T) {
 
 	_, err = writePrivateKeyFile(path, []byte("replacement"))
 	require.ErrorIs(t, err, os.ErrExist)
+	_, err = writePrivateKeyFile(dir, []byte("replacement"))
+	require.ErrorIs(t, err, os.ErrExist)
 	if runtime.GOOS != "windows" {
 		link := filepath.Join(dir, "link")
 		require.NoError(t, os.Symlink(path, link))
 		_, err = writePrivateKeyFile(link, []byte("replacement"))
 		require.ErrorIs(t, err, os.ErrExist)
+
+		missingTarget := filepath.Join(dir, "missing-target")
+		danglingLink := filepath.Join(dir, "dangling-link")
+		require.NoError(t, os.Symlink(missingTarget, danglingLink))
+		_, err = writePrivateKeyFile(danglingLink, []byte("replacement"))
+		require.ErrorIs(t, err, os.ErrExist)
+		require.NoFileExists(t, missingTarget)
 	}
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -72,16 +81,16 @@ type keyFileStub struct {
 	closed             bool
 }
 
-func (f *keyFileStub) Write(p []byte) (int, error) {
-	if f.writeErr != nil {
-		return 0, f.writeErr
+func (stub *keyFileStub) Write(data []byte) (int, error) {
+	if stub.writeErr != nil {
+		return 0, stub.writeErr
 	}
-	return len(p), nil
+	return len(data), nil
 }
 
-func (f *keyFileStub) Close() error {
-	f.closed = true
-	return errors.Join(f.closeErr, f.File.Close())
+func (stub *keyFileStub) Close() error {
+	stub.closed = true
+	return errors.Join(stub.closeErr, stub.File.Close())
 }
 
 func TestKeyFileErrors(t *testing.T) {
@@ -95,8 +104,9 @@ func TestKeyFileErrors(t *testing.T) {
 		var err error
 		file.File, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		require.NoError(t, err)
-		err = writeKeyAndClose(file, []byte("fixture"))
+		err = writeKeyAndClose(file, path, []byte("fixture"))
 		require.True(t, file.closed)
+		require.NoFileExists(t, path)
 		_, retryErr := writePrivateKeyFile(path, []byte("retry"))
 		require.NoError(t, retryErr)
 		if file.writeErr != nil {
@@ -108,16 +118,12 @@ func TestKeyFileErrors(t *testing.T) {
 	}
 }
 
-func TestFailedKeyWritePreservesReplacement(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "key")
-	f, err := os.Create(path)
+func TestKeyFileCleanupError(t *testing.T) {
+	dir := t.TempDir()
+	file, err := os.Create(filepath.Join(dir, "key"))
 	require.NoError(t, err)
-	require.NoError(t, os.Rename(path, path+".old"))
-	require.NoError(t, os.WriteFile(path, []byte("replacement"), 0o600))
-	failure := errors.New("write failed")
-	err = writeKeyAndClose(&keyFileStub{File: f, writeErr: failure}, []byte("fixture"))
-	require.ErrorIs(t, err, failure)
-	got, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, "replacement", string(got))
+	writeErr := errors.New("write failure")
+	err = writeKeyAndClose(&keyFileStub{File: file, writeErr: writeErr}, filepath.Join(dir, "missing"), []byte("fixture"))
+	require.ErrorIs(t, err, writeErr)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
