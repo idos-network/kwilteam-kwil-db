@@ -54,7 +54,8 @@ func TestChangesetRelationIndex(t *testing.T) {
 				RelationIdx: testCase.index, NewTuple: []*pg.TupleColumn{{ValueType: pg.NullValue}},
 			}))
 			tx := &relationTx{chunk: buf.Bytes()}
-			err := applyChangeset(context.Background(), nil, tx, 1, 1)
+			const height, totalChunks = 1, 1
+			err := applyChangeset(context.Background(), nil, tx, height, totalChunks)
 			if testCase.wantError == "" {
 				require.NoError(t, err)
 				require.Len(t, tx.writes, 1)
