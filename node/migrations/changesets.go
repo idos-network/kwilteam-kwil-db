@@ -272,6 +272,11 @@ func applyChangeset(ctx context.Context, app *common.App, db sql.TxMaker, height
 	}
 	defer tx.Rollback(ctx)
 
+	replayable, err := replayableNamespaces(ctx, tx)
+	if err != nil {
+		return err
+	}
+
 	csReader := newChangesetReader(height, totalChunks)
 
 	var relations []*pg.Relation
@@ -300,6 +305,9 @@ func applyChangeset(ctx context.Context, app *common.App, db sql.TxMaker, height
 			rel := &pg.Relation{}
 			if err = rel.UnmarshalBinary(data); err != nil {
 				return err
+			}
+			if !replayable[rel.Schema] {
+				return fmt.Errorf("changeset at height %d names schema %q, which is not a namespace a migration copies", height, rel.Schema)
 			}
 			relations = append(relations, rel)
 
