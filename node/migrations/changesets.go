@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trufnetwork/kwil-db/common"
+	"github.com/trufnetwork/kwil-db/config"
 	"github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/extensions/hooks"
 	"github.com/trufnetwork/kwil-db/extensions/resolutions"
@@ -170,8 +171,14 @@ var changesetMigrationResolution = resolutions.ResolutionConfig{
 		}
 		defer tx.Rollback(ctx)
 
+		// Not from block.ChainContext: the end-block hook clears it there, and a rolled-back block doesn't restore it.
+		var genesisHeights config.MigrationParams
+		if app.Service.GenesisConfig != nil {
+			genesisHeights = app.Service.GenesisConfig.Migration
+		}
+
 		// insert the changeset into the database
-		err = migration.insertChangeset(ctx, tx)
+		err = migration.insertChangeset(ctx, tx, genesisHeights)
 		if err != nil {
 			return err
 		}
@@ -384,12 +391,15 @@ func (r *changesetReader) Read(ctx context.Context, tx sql.Executor, numBytesToR
 // insertChangesetMigration inserts the changeset migration into the database.
 // This inserts the changeset metadata for a particular height if it does not exist.
 // It also inserts the changeset chunk into the database.
-func (cm *changesetMigration) insertChangeset(ctx context.Context, db sql.TxMaker) error {
+func (cm *changesetMigration) insertChangeset(ctx context.Context, db sql.TxMaker, genesisHeights config.MigrationParams) error {
 	if cm.TotalChunks > pg.MaxInt4 {
 		return fmt.Errorf("invalid total of %d chunks at height %d", cm.TotalChunks, cm.Height)
 	}
 	if cm.ChunkIdx >= cm.TotalChunks {
 		return fmt.Errorf("invalid chunk index %d for %d chunks at height %d", cm.ChunkIdx, cm.TotalChunks, cm.Height)
+	}
+	if err := cm.checkHeights(genesisHeights); err != nil {
+		return err
 	}
 
 	tx, err := db.BeginTx(ctx)
@@ -397,6 +407,10 @@ func (cm *changesetMigration) insertChangeset(ctx context.Context, db sql.TxMake
 		return err
 	}
 	defer tx.Rollback(ctx)
+
+	if err := cm.checkFollowsLastApplied(ctx, tx); err != nil {
+		return err
+	}
 
 	//  Check if the changeset metadata entry exists, if not, create it
 	if err := insertChangesetMetadata(ctx, tx, int64(cm.Height), int64(cm.TotalChunks), int64(cm.PreviousBlock)); err != nil {
@@ -428,4 +442,34 @@ func (cm *changesetMigration) insertChangeset(ctx context.Context, db sql.TxMake
 	}
 
 	return tx.Commit(ctx)
+}
+
+func (cm *changesetMigration) checkHeights(genesisHeights config.MigrationParams) error {
+	start, end := genesisHeights.StartHeight, genesisHeights.EndHeight
+	if start == 0 || end == 0 {
+		return fmt.Errorf("the genesis sets no migration heights, refusing the chunk at height %d", cm.Height)
+	}
+	if start < 0 || end < 0 || cm.Height < uint64(start) || cm.Height > uint64(end) {
+		return fmt.Errorf("chunk height %d is outside the migration heights %d to %d", cm.Height, start, end)
+	}
+	if cm.PreviousBlock >= cm.Height {
+		return fmt.Errorf("chunk height %d is not above its previous height %d", cm.Height, cm.PreviousBlock)
+	}
+	return nil
+}
+
+// checkFollowsLastApplied needs checkHeights to pass first: only then do both heights fit an int64.
+func (cm *changesetMigration) checkFollowsLastApplied(ctx context.Context, db sql.Executor) error {
+	lastApplied, err := getLastChangeset(ctx, db)
+	if err != nil {
+		return err
+	}
+	if int64(cm.Height) <= lastApplied {
+		return fmt.Errorf("chunk height %d is not above the last applied height %d", cm.Height, lastApplied)
+	}
+	if int64(cm.PreviousBlock) < lastApplied {
+		return fmt.Errorf("chunk at height %d has the previous height %d, which is below the last applied height %d",
+			cm.Height, cm.PreviousBlock, lastApplied)
+	}
+	return nil
 }

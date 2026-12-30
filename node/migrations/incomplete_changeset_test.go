@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/trufnetwork/kwil-db/config"
 	"github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/kwil-db/node/pg"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
@@ -14,11 +15,13 @@ import (
 
 const replayedNamespace = "sample"
 
+var testMigrationHeights = config.MigrationParams{StartHeight: 1, EndHeight: 10}
+
 // chunkTx stands in for Postgres, so the test runs in the plain unit-test pass.
 type chunkTx struct {
 	chunks      map[int64][]byte
 	storedTotal int64
-	statements  []string // all but the reads of chunks and namespaces
+	statements  []string // all but the reads of chunks, namespaces and the last applied height
 	commits     int
 	rolledBack  bool
 }
@@ -36,6 +39,8 @@ func (tx *chunkTx) Execute(_ context.Context, stmt string, args ...any) (*sql.Re
 		return &sql.ResultSet{Rows: [][]any{{chunk}}}, nil
 	case getNamespacesSQL:
 		return &sql.ResultSet{Rows: [][]any{{replayedNamespace}}}, nil
+	case getLastChangesetSQL:
+		return &sql.ResultSet{}, nil
 	}
 
 	tx.statements = append(tx.statements, stmt)
@@ -139,7 +144,7 @@ func TestInsertChangesetRefusesOutOfRangeChunk(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			tx := &chunkTx{storedTotal: int64(testCase.totalChunks)}
 			chunk := &changesetMigration{Height: 1, ChunkIdx: testCase.chunkIdx, TotalChunks: testCase.totalChunks}
-			require.EqualError(t, chunk.insertChangeset(context.Background(), tx), testCase.wantError)
+			require.EqualError(t, chunk.insertChangeset(context.Background(), tx, testMigrationHeights), testCase.wantError)
 			require.Empty(t, tx.statements)
 			require.Zero(t, tx.commits)
 		})
@@ -149,7 +154,7 @@ func TestInsertChangesetRefusesOutOfRangeChunk(t *testing.T) {
 func TestInsertChangesetRefusesAnotherTotal(t *testing.T) {
 	tx := &chunkTx{storedTotal: 2}
 	chunk := &changesetMigration{Height: 1, ChunkIdx: 2, TotalChunks: 3}
-	require.EqualError(t, chunk.insertChangeset(context.Background(), tx),
+	require.EqualError(t, chunk.insertChangeset(context.Background(), tx, testMigrationHeights),
 		"chunk 2 declares 3 chunks at height 1, which differs from the stored total")
 	require.Zero(t, tx.commits)
 	require.True(t, tx.rolledBack)
@@ -158,7 +163,7 @@ func TestInsertChangesetRefusesAnotherTotal(t *testing.T) {
 func TestInsertValidChunk(t *testing.T) {
 	tx := &chunkTx{storedTotal: 2}
 	chunk := &changesetMigration{Height: 1, ChunkIdx: 1, TotalChunks: 2}
-	require.NoError(t, chunk.insertChangeset(context.Background(), tx))
+	require.NoError(t, chunk.insertChangeset(context.Background(), tx, testMigrationHeights))
 	require.Contains(t, tx.statements, insertChangesetSQL)
 	require.Contains(t, tx.statements, updateChangesetMetadataSQL)
 	require.Equal(t, 1, tx.commits)
