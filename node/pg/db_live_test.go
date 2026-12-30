@@ -1557,8 +1557,7 @@ func TestReplayArrayWithNullElement(t *testing.T) {
 			require.Equal(t, [][]any{{tc.updated}}, replayedRows(t, db))
 
 			deletion, relation := captureAndRollBack(t, db, "delete from ds_test.test")
-			// Not sent over the wire: UnmarshalBinary refuses every entry without new values.
-			replayAndCommit(t, db, deletion, relation)
+			replayAndCommit(t, db, sendOverWire(t, deletion), relation)
 			require.Empty(t, replayedRows(t, db))
 		})
 	}
