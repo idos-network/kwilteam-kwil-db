@@ -470,7 +470,11 @@ type BlockSpends struct {
 	Spends []*accounts.Spend
 }
 
-const blockSpendsVersion = 0
+const (
+	blockSpendsVersion = 0
+	// Every spend takes at least the uint32 length that types.WriteBytes puts before it.
+	spendLengthPrefixSize = 4
+)
 
 var _ pg.ChangeStreamer = (*BlockSpends)(nil)
 
@@ -526,6 +530,9 @@ func (bs *BlockSpends) UnmarshalBinary(bts []byte) error {
 		return err
 	}
 
+	if uint64(numSpends) > uint64(buf.Len()/spendLengthPrefixSize) {
+		return errors.New("invalid block spends count")
+	}
 	bs.Spends = make([]*accounts.Spend, numSpends)
 	for i := range numSpends {
 		spendBts, err := types.ReadBytes(buf)
