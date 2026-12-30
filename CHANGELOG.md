@@ -623,6 +623,20 @@ version 0.10.1). Upstream history before that point isn't listed here.
   is no activation height. Roll it out to all validators together. A node
   replaying blocks from before the upgrade gets a different app hash if such a
   statement ran then; start new nodes from a snapshot taken after the upgrade.
+- Replaying the changesets of a network migration rejects malformed changesets
+  with an error. Before, they could crash the node or make it allocate
+  gigabytes of memory.
+  - A changeset entry, relation or tuple whose counts or lengths go past its
+    data is rejected before memory is allocated for it.
+  - A relation column without a type is rejected, and so is an entry whose
+    column count differs from its relation's. Both crashed the node.
+  - Deletes in a changeset decode. Before, every delete stopped the replay.
+
+  Invalid input still stops block processing, now with an error. On a network
+  that replays no migration, block execution, the app hash and the changeset
+  format don't change, so validators don't have to upgrade together. On a
+  network that replays a migration, all validators must run this version before
+  it starts, because the old version stops at the first delete.
 - Migration replay quotes the schema, table and column names in the statements
   it builds from a changeset, and refuses relation metadata with a name that is
   empty, longer than 63 bytes, not valid UTF-8 or contains a NUL byte. Before, a

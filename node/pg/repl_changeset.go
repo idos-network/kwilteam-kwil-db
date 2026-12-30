@@ -201,9 +201,16 @@ func (ce *ChangesetEntry) UnmarshalBinary(data []byte) error {
 
 	offset := int(rd.Size()) - rd.Len() // rd.Seek(0, io.SeekCurrent)
 
+	// Reserve both count fields, even when either tuple is empty.
+	if len(data)-offset < 8 {
+		return errors.New("unexpected end of data")
+	}
 	numOld := binary.LittleEndian.Uint32(data[offset:])
 	offset += 4
 
+	if uint64(numOld) > uint64((len(data)-offset-4)/tupleColumnHeaderSize) {
+		return errors.New("invalid old tuple count")
+	}
 	ce.OldTuple = make([]*TupleColumn, numOld)
 	for i := range ce.OldTuple {
 		if offset >= len(data) {
@@ -218,13 +225,16 @@ func (ce *ChangesetEntry) UnmarshalBinary(data []byte) error {
 		offset += ce.OldTuple[i].SerializeSize()
 	}
 
-	if offset+4 >= len(data) {
+	if len(data)-offset < 4 {
 		return errors.New("unexpected end of data")
 	}
 
 	numNew := binary.LittleEndian.Uint32(data[offset:])
 	offset += 4
 
+	if uint64(numNew) > uint64((len(data)-offset)/tupleColumnHeaderSize) {
+		return errors.New("invalid new tuple count")
+	}
 	ce.NewTuple = make([]*TupleColumn, numNew)
 	for i := range ce.NewTuple {
 		if offset >= len(data) {
@@ -291,6 +301,9 @@ func IsUnchanged(v any) bool {
 func decodeTuple(cols []*TupleColumn, relation *Relation) ([]any, error) {
 	if cols == nil {
 		return nil, nil
+	}
+	if len(cols) > 0 && len(cols) != len(relation.Columns) {
+		return nil, fmt.Errorf("tuple has %d columns, relation %s has %d", len(cols), relation, len(relation.Columns))
 	}
 
 	values := make([]any, len(cols))
@@ -740,26 +753,30 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 		return fmt.Errorf("unknown version %d", ver)
 	}
 	offset := 2
-	schemaLen := int(binary.BigEndian.Uint32(data[offset:]))
+	schemaLen := binary.BigEndian.Uint32(data[offset:])
 	offset += 4
-	if offset+schemaLen > len(data) {
+	if len(data)-offset < 4 || uint64(schemaLen) > uint64(len(data)-offset-4) {
 		return errors.New("insufficient data")
 	}
-	r.Schema = string(data[offset : offset+schemaLen])
-	offset += schemaLen
+	r.Schema = string(data[offset : offset+int(schemaLen)])
+	offset += int(schemaLen)
 
-	tableLen := int(binary.BigEndian.Uint32(data[offset:]))
+	tableLen := binary.BigEndian.Uint32(data[offset:])
 	offset += 4
-	if offset+tableLen > len(data) {
+	if len(data)-offset < 4 || uint64(tableLen) > uint64(len(data)-offset-4) {
 		return errors.New("insufficient data")
 	}
-	r.Table = string(data[offset : offset+tableLen])
-	offset += tableLen
+	r.Table = string(data[offset : offset+int(tableLen)])
+	offset += int(tableLen)
 
 	colLen := binary.BigEndian.Uint32(data[offset:])
 	if colLen == math.MaxUint32 { // r.Columns = nil
+		r.Columns = nil
 		colLen = 0
 	} else {
+		if uint64(colLen) > uint64((len(data)-offset-4)/columnHeaderSize) {
+			return errors.New("insufficient data for relation columns")
+		}
 		r.Columns = make([]*Column, 0, colLen)
 	}
 	offset += 4
@@ -770,6 +787,9 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 		col := &Column{}
 		if err := col.UnmarshalBinary(data[offset:]); err != nil {
 			return err
+		}
+		if col.Type == nil {
+			return fmt.Errorf("relation column %q has no type", col.Name)
 		}
 		r.Columns = append(r.Columns, col)
 		offset += col.SerializeSize()
@@ -826,7 +846,7 @@ func (c Column) MarshalBinary() ([]byte, error) {
 }
 
 func (c *Column) UnmarshalBinary(b []byte) error {
-	if len(b) < 6 {
+	if len(b) < columnHeaderSize {
 		return errors.New("invalid data")
 	}
 	ver := binary.BigEndian.Uint16(b[:2])
@@ -912,27 +932,29 @@ func (tup *Tuple) UnmarshalBinary(data []byte) error {
 	}
 	tup.RelationIdx = binary.BigEndian.Uint32(data[2:6])
 	numCols := binary.BigEndian.Uint32(data[6:10])
-	tup.Columns = make([]*TupleColumn, 0, numCols)
 	offset := 10
-	for {
-		if offset >= len(data) {
-			break
-		}
+	if uint64(numCols) > uint64((len(data)-offset)/tupleColumnHeaderSize) {
+		return errors.New("invalid tuple column count")
+	}
+	tup.Columns = make([]*TupleColumn, 0, numCols)
+	for range numCols {
 		col := &TupleColumn{}
 		if err := col.UnmarshalBinary(data[offset:]); err != nil {
 			return err
 		}
 		tup.Columns = append(tup.Columns, col)
 		offset += col.SerializeSize()
-		if len(tup.Columns) == int(numCols) {
-			break
-		}
 	}
 	if ss := tup.SerializeSize(); offset != ss { // bug, must match
 		return fmt.Errorf("read %d bytes, expected %d", offset, ss)
 	}
 	return nil
 }
+
+const (
+	columnHeaderSize      = 2 + 4     // version, name length
+	tupleColumnHeaderSize = 2 + 1 + 8 // version, value type, data length
+)
 
 // TupleColumn is a column within a tuple.
 type TupleColumn struct {
@@ -959,12 +981,11 @@ func (tc TupleColumn) MarshalBinary() ([]byte, error) {
 // SerializeSize returns the size of the serialized tuple column as serialized
 // via [MarshalBinary].
 func (tc TupleColumn) SerializeSize() int {
-	// 2 bytes for version, 1 byte for value type, 8 bytes for length, and the data
-	return 2 + 1 + 8 + len(tc.Data)
+	return tupleColumnHeaderSize + len(tc.Data)
 }
 
 func (tc *TupleColumn) UnmarshalBinary(data []byte) error {
-	if len(data) < 11 { // 2 + 1 + 8
+	if len(data) < tupleColumnHeaderSize {
 		return errors.New("invalid tuple column data")
 	}
 	ver := binary.BigEndian.Uint16(data[:2])
