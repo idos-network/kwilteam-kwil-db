@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/trufnetwork/kwil-db/node/engine"
 	"github.com/trufnetwork/kwil-db/node/pg"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 )
@@ -206,8 +207,8 @@ var (
 	// insertChangesetMetadataSQL is the sql query used to insert changeset metadata.
 	insertChangesetMetadataSQL = `INSERT INTO ` + migrationsSchemaName + `.changesets_metadata (height, total_chunks, received, prev_height) VALUES ($1, $2, $3, $4) ON CONFLICT (height) DO NOTHING;`
 
-	// updateChangesetMetadataSQL is the sql query used to update changeset metadata.
-	updateChangesetMetadataSQL = `UPDATE ` + migrationsSchemaName + `.changesets_metadata SET received = received + 1 WHERE height = $1;`
+	// updateChangesetMetadataSQL counts a received chunk, only if it declares the total stored for its height.
+	updateChangesetMetadataSQL = `UPDATE ` + migrationsSchemaName + `.changesets_metadata SET received = received + 1 WHERE height = $1 AND total_chunks = $2;`
 
 	// deleteChangesetMetadataSQL is the sql query used to delete changeset metadata.
 	deleteChangesetMetadataSQL = `DELETE FROM ` + migrationsSchemaName + `.changesets_metadata WHERE height = $1;`
@@ -226,6 +227,8 @@ var (
 
 	// changesetExistsSQL is the sql query used to check if a changeset exists.
 	changesetExistsSQL = `SELECT 1 FROM ` + migrationsSchemaName + `.changesets WHERE height = $1 AND index = $2;`
+
+	getNamespacesSQL = `SELECT name FROM ` + engine.InternalEnginePGSchema + `.namespaces;`
 )
 
 // setLastChangeset sets the last changeset in the database.
@@ -386,10 +389,34 @@ func getChangeset(ctx context.Context, db sql.Executor, height int64, index int6
 	}
 
 	row := res.Rows[0]
+	if row[0] == nil { // the empty changeset of an end height is stored as NULL
+		return nil, nil
+	}
 	changeset, ok := row[0].([]byte)
 	if !ok {
 		return nil, fmt.Errorf("internal bug: changeset is not a byte slice")
 	}
 
 	return changeset, nil
+}
+
+func replayableNamespaces(ctx context.Context, db sql.Executor) (map[string]bool, error) {
+	res, err := db.Execute(ctx, getNamespacesSQL)
+	if err != nil {
+		return nil, fmt.Errorf("read the namespaces of the receiving chain: %w", err)
+	}
+
+	replayable := make(map[string]bool, len(res.Rows))
+	for _, row := range res.Rows {
+		name, ok := row[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("internal bug: namespace name is not a string")
+		}
+		replayable[name] = true
+	}
+
+	// The sending chain skips this namespace: it holds only views over the engine's own tables.
+	delete(replayable, engine.InfoNamespace)
+
+	return replayable, nil
 }

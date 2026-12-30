@@ -34,6 +34,7 @@ func TestChangesetMigration(t *testing.T) {
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_migrations CASCADE;`)
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_chain CASCADE;`)
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_voting CASCADE;`)
+		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_engine CASCADE;`)
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_internal CASCADE;`)
 		db.AutoCommit(false)
 	}
@@ -89,6 +90,25 @@ func TestChangesetMigration(t *testing.T) {
 
 	var h, ph, total, rcvd int64
 
+	insertInNestedTx := func(chunk *changesetMigration) error {
+		nestedTx, err := tx.BeginTx(ctx)
+		require.NoError(t, err)
+		defer nestedTx.Rollback(ctx)
+
+		if err = chunk.insertChangeset(ctx, nestedTx); err != nil {
+			return err
+		}
+		return nestedTx.Commit(ctx)
+	}
+
+	// A refused first chunk leaves no metadata behind that would block the valid ones.
+	require.Error(t, insertInNestedTx(&changesetMigration{
+		Height: height, ChunkIdx: totalChunks, TotalChunks: totalChunks, Changeset: []byte{1},
+	}))
+	h, _, _, _, err = getEarliestChangesetMetadata(ctx, tx)
+	require.NoError(t, err)
+	require.Equal(t, int64(-1), h)
+
 	// Insert the changeset migration into the database
 	for idx, cs := range csMigrations {
 		nestedTx, err := tx.BeginTx(ctx)
@@ -122,6 +142,15 @@ func TestChangesetMigration(t *testing.T) {
 	assert.Equal(t, int64(0), ph)
 	assert.Equal(t, total, rcvd, "total chunks should be equal")
 
+	require.Error(t, insertInNestedTx(&changesetMigration{
+		Height: height, ChunkIdx: totalChunks, TotalChunks: totalChunks + 1, Changeset: []byte{1},
+	}))
+	_, _, _, rcvd, err = getEarliestChangesetMetadata(ctx, tx)
+	require.NoError(t, err)
+	require.Equal(t, int64(totalChunks), rcvd)
+	_, err = getChangeset(ctx, tx, int64(height), int64(totalChunks))
+	require.ErrorIs(t, err, ErrChangesetNotFound)
+
 	// Apply the changesets
 	app := &common.App{
 		DB: db,
@@ -134,6 +163,15 @@ func TestChangesetMigration(t *testing.T) {
 	}
 	err = applyChangeset(ctx, app, tx, int64(height), int64(totalChunks))
 	require.NoError(t, err)
+
+	// The listener sends an empty end height as one chunk without a body, which is stored as NULL.
+	emptyEndHeight := &changesetMigration{Height: height + 1, ChunkIdx: 0, TotalChunks: 1, Changeset: nil, PreviousBlock: height}
+	body, err := emptyEndHeight.MarshalBinary()
+	require.NoError(t, err)
+	var received changesetMigration
+	require.NoError(t, received.UnmarshalBinary(body))
+	require.NoError(t, insertInNestedTx(&received))
+	require.NoError(t, applyChangeset(ctx, app, tx, int64(received.Height), int64(received.TotalChunks)))
 
 	res, err := tx.Execute(ctx, "select * from ds_test.test", pg.QueryModeExec)
 	require.NoError(t, err)
@@ -158,6 +196,54 @@ func TestChangesetMigration(t *testing.T) {
 	require.Equal(t, int32(33), *arr1[2])
 }
 
+func TestReplayWritesNothingWhenASchemaIsRefused(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.NewTestDB(t, nil)
+
+	tx, err := db.BeginTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+
+	for _, statement := range []string{
+		"create schema ds_test",
+		"create table ds_test.items (label text)",
+		"create schema kwild_voting",
+		"create table kwild_voting.items (label text)",
+		"create schema " + migrationsSchemaName,
+	} {
+		_, err = tx.Execute(ctx, statement, pg.QueryModeExec)
+		require.NoError(t, err)
+	}
+	registerNamespace(ctx, tx, t, "ds_test")
+	require.NoError(t, initializeMigrationSchema(ctx, tx))
+
+	chunk := &changesetMigration{
+		Height:      replayHeight,
+		TotalChunks: replayTotalChunks,
+		Changeset:   insertsInto(t, "ds_test", "kwild_voting"),
+	}
+	require.NoError(t, chunk.insertChangeset(ctx, tx))
+
+	replayErr := applyChangeset(ctx, nil, tx, replayHeight, replayTotalChunks)
+	for _, table := range []string{"ds_test.items", "kwild_voting.items"} {
+		res, err := tx.Execute(ctx, "select * from "+table, pg.QueryModeExec)
+		require.NoError(t, err)
+		assert.Empty(t, res.Rows, table)
+	}
+	require.EqualError(t, replayErr, refusedSchemaError("kwild_voting"))
+}
+
+func registerNamespace(ctx context.Context, tx sql.Executor, t *testing.T, namespace string) {
+	for _, statement := range []string{
+		"create schema kwild_engine",
+		"create table kwild_engine.namespaces (name text not null unique)",
+		"insert into kwild_engine.namespaces (name) values ('" + namespace + "')",
+	} {
+		_, err := tx.Execute(ctx, statement, pg.QueryModeExec)
+		require.NoError(t, err)
+	}
+}
+
 func createTestSchema(ctx context.Context, db sql.TxMaker, t *testing.T) error {
 	regularTx, err := db.BeginTx(ctx)
 	require.NoError(t, err)
@@ -168,6 +254,8 @@ func createTestSchema(ctx context.Context, db sql.TxMaker, t *testing.T) error {
 
 	_, err = regularTx.Execute(ctx, "create table ds_test.test (val int primary key, name text,  array_val int[])", pg.QueryModeExec)
 	require.NoError(t, err)
+
+	registerNamespace(ctx, regularTx, t, "ds_test")
 
 	err = regularTx.Commit(ctx)
 	require.NoError(t, err)

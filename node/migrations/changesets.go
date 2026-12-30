@@ -272,16 +272,23 @@ func applyChangeset(ctx context.Context, app *common.App, db sql.TxMaker, height
 	}
 	defer tx.Rollback(ctx)
 
+	replayable, err := replayableNamespaces(ctx, tx)
+	if err != nil {
+		return err
+	}
+
 	csReader := newChangesetReader(height, totalChunks)
 
 	var relations []*pg.Relation
 	for {
 		prefix, err := csReader.Read(ctx, tx, 5)
-		if err != nil {
-			// no more chunks or changesets not found
-			if errors.Is(err, ErrNoMoreChunksToRead) || errors.Is(err, ErrChangesetNotFound) {
-				break
+		if errors.Is(err, ErrNoMoreChunksToRead) {
+			if leftover := len(csReader.data); leftover > 0 {
+				return fmt.Errorf("%d leftover bytes after the last changeset element at height %d", leftover, height)
 			}
+			break
+		}
+		if err != nil {
 			return err
 		}
 
@@ -298,6 +305,9 @@ func applyChangeset(ctx context.Context, app *common.App, db sql.TxMaker, height
 			rel := &pg.Relation{}
 			if err = rel.UnmarshalBinary(data); err != nil {
 				return err
+			}
+			if !replayable[rel.Schema] {
+				return fmt.Errorf("changeset at height %d names schema %q, which is not a namespace a migration copies", height, rel.Schema)
 			}
 			relations = append(relations, rel)
 
@@ -358,7 +368,7 @@ func (r *changesetReader) Read(ctx context.Context, tx sql.Executor, numBytesToR
 
 		bts, err := getChangeset(ctx, tx, r.height, r.chunkIdx)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("chunk %d of %d at height %d: %w", r.chunkIdx, r.totalChunks, r.height, err)
 		}
 
 		r.data = append(r.data, bts...)
@@ -375,6 +385,13 @@ func (r *changesetReader) Read(ctx context.Context, tx sql.Executor, numBytesToR
 // This inserts the changeset metadata for a particular height if it does not exist.
 // It also inserts the changeset chunk into the database.
 func (cm *changesetMigration) insertChangeset(ctx context.Context, db sql.TxMaker) error {
+	if cm.TotalChunks > pg.MaxInt4 {
+		return fmt.Errorf("invalid total of %d chunks at height %d", cm.TotalChunks, cm.Height)
+	}
+	if cm.ChunkIdx >= cm.TotalChunks {
+		return fmt.Errorf("invalid chunk index %d for %d chunks at height %d", cm.ChunkIdx, cm.TotalChunks, cm.Height)
+	}
+
 	tx, err := db.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -402,8 +419,12 @@ func (cm *changesetMigration) insertChangeset(ctx context.Context, db sql.TxMake
 	}
 
 	// mark the chunk as received
-	if _, err = tx.Execute(ctx, updateChangesetMetadataSQL, int64(cm.Height)); err != nil {
+	res, err := tx.Execute(ctx, updateChangesetMetadataSQL, int64(cm.Height), int64(cm.TotalChunks))
+	if err != nil {
 		return err
+	}
+	if res.Status.RowsAffected != 1 {
+		return fmt.Errorf("chunk %d declares %d chunks at height %d, which differs from the stored total", cm.ChunkIdx, cm.TotalChunks, cm.Height)
 	}
 
 	return tx.Commit(ctx)
