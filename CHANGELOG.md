@@ -682,6 +682,17 @@ version 0.10.1). Upstream history before that point isn't listed here.
   This matters only on a network whose genesis sets migration heights. Block
   execution of valid changesets, the app hash and the changeset format don't
   change, so validators don't have to upgrade together.
+- A network migration checks the number of account spends in a changeset. A
+  changeset whose block spends claim more entries than its data holds is refused
+  before memory is allocated for them. Before, a few bytes could make every node
+  that replays the migration ask for up to 32 GiB. Now the block that applies it
+  fails with `invalid block spends count`, and nothing of that changeset is
+  written. The bad changeset isn't skipped: no block is produced until the
+  migration data is repaired.
+
+  This matters only on a network that replays a migration. Block execution of
+  valid changesets, the app hash and the changeset format don't change, so
+  validators don't have to upgrade together.
 - The admin commands no longer send the admin password over plain HTTP to a
   remote host. An address without a scheme means `http://`, so
   `-s <host>:8584 --pass ...` sent it in clear. Such a command now fails before
