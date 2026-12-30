@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/trufnetwork/kwil-db/node/engine"
 	"github.com/trufnetwork/kwil-db/node/pg"
 	"github.com/trufnetwork/kwil-db/node/types/sql"
 )
@@ -226,6 +227,8 @@ var (
 
 	// changesetExistsSQL is the sql query used to check if a changeset exists.
 	changesetExistsSQL = `SELECT 1 FROM ` + migrationsSchemaName + `.changesets WHERE height = $1 AND index = $2;`
+
+	getNamespacesSQL = `SELECT name FROM ` + engine.InternalEnginePGSchema + `.namespaces;`
 )
 
 // setLastChangeset sets the last changeset in the database.
@@ -392,4 +395,25 @@ func getChangeset(ctx context.Context, db sql.Executor, height int64, index int6
 	}
 
 	return changeset, nil
+}
+
+func replayableNamespaces(ctx context.Context, db sql.Executor) (map[string]bool, error) {
+	res, err := db.Execute(ctx, getNamespacesSQL)
+	if err != nil {
+		return nil, fmt.Errorf("read the namespaces of the receiving chain: %w", err)
+	}
+
+	replayable := make(map[string]bool, len(res.Rows))
+	for _, row := range res.Rows {
+		name, ok := row[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("internal bug: namespace name is not a string")
+		}
+		replayable[name] = true
+	}
+
+	// The sending chain skips this namespace: it holds only views over the engine's own tables.
+	delete(replayable, engine.InfoNamespace)
+
+	return replayable, nil
 }

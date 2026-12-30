@@ -682,6 +682,18 @@ version 0.10.1). Upstream history before that point isn't listed here.
   This matters only on a network whose genesis sets migration heights. Block
   execution of valid changesets, the app hash and the changeset format don't
   change, so validators don't have to upgrade together.
+- Migration replay refuses a changeset that names a schema other than a
+  namespace of the receiving chain: the node's own schemas, those of PostgreSQL
+  and `info`. The block fails with `changeset at height <height> names schema
+  "<schema>", which is not a namespace a migration copies`, and nothing of the
+  changeset is written. Before, such a changeset was written with the node's
+  superuser role.
+
+  This matters only on a chain that applies the changesets of a network
+  migration. Valid changesets replay the same rows, so block execution and the
+  app hash don't change and there is no activation height. All validators of the
+  receiving chain must run this version before a migration starts: an old node
+  would apply such a changeset and a new one refuses it.
 - The admin commands no longer send the admin password over plain HTTP to a
   remote host. An address without a scheme means `http://`, so
   `-s <host>:8584 --pass ...` sent it in clear. Such a command now fails before
