@@ -629,7 +629,8 @@ version 0.10.1). Upstream history before that point isn't listed here.
   it connects.
   - With a password, use an `https://` address, a UNIX socket or a loopback IP
     such as `127.0.0.1`. `localhost` is refused, because a name can resolve to
-    another host. A password written into the address counts too.
+    another host. A password written into the address counts too, and any `@`
+    in the address counts as one. Percent-encode special characters in it.
   - TLS files (`--authrpc-cert`, `--tlskey`, `--tlscert`) need an `https://`
     address. Before, they were ignored without one.
   - Redirects are not followed.
