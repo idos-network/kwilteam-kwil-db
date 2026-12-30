@@ -12,6 +12,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/trufnetwork/kwil-db/core/log"
@@ -165,12 +166,13 @@ func NewClient(ctx context.Context, target string, opts ...Opt) (*AdminClient, e
 		if c.kwildCertFile != "" || c.clientKeyFile != "" || c.clientCertFile != "" {
 			return nil, errors.New("TLS files need an https:// address")
 		}
-		hasPassword := c.pass != "" || targetURL.User != nil
+		// Not targetURL.User: it is empty when the password has an unescaped character such as a slash.
+		hasPassword := c.pass != "" || strings.Contains(target, "@")
 		isUnixSocket := dialer != nil
 		// A host name, localhost included, can resolve to a remote address.
 		isLoopbackIP := net.ParseIP(targetURL.Hostname()).IsLoopback()
 		if hasPassword && !isUnixSocket && !isLoopbackIP {
-			return nil, errors.New("the admin password is sent over plain HTTP only to a UNIX socket or a loopback IP such as 127.0.0.1; use https:// for any other address")
+			return nil, errors.New("the admin password is sent over plain HTTP only to a UNIX socket or a loopback IP such as 127.0.0.1; use https:// for any other address, and percent-encode special characters in a password written into the address")
 		}
 	}
 	trans.DialContext = dialer // remains nil for non-unix

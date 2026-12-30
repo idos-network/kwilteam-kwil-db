@@ -60,6 +60,11 @@ func TestAdminTransport(t *testing.T) {
 		{"password, localhost", "localhost", []Opt{pass}},
 		{"password, http localhost", "http://localhost:8584", []Opt{pass}},
 		{"password in http address", "http://user:fixture@admin.example", nil},
+		{"password with a slash in https address", "https://user:fixture/fixture@admin.example", nil},
+		{"password with a hash in https address", "https://user:fixture#fixture@admin.example", nil},
+		{"password with a question mark in https address", "https://user:fixture?fixture@admin.example", nil},
+		{"password that reads as a port and a path", "http://user:1234/fixture@admin.example", nil},
+		{"password in address with a bad port", "http://user:fixture@admin.example:bad", nil},
 		{"CA file, no scheme", "admin.example", []Opt{caFile}},
 		{"CA file, http loopback", "http://127.0.0.1", []Opt{caFile}},
 		{"CA file, unix socket", "unix:///tmp/test.socket", []Opt{caFile}},
@@ -85,6 +90,7 @@ func TestAdminTransport(t *testing.T) {
 		{"password, http loopback IPv6", "http://[::1]:8584", []Opt{pass}},
 		{"password, socket path", "/tmp/test.socket", []Opt{pass}},
 		{"password, unix socket", "unix:///tmp/test.socket", []Opt{pass}},
+		{"no password, socket path with an at sign", "/tmp/test@1.socket", nil},
 	} {
 		t.Run("allowed/"+tt.name, func(t *testing.T) {
 			client, err := NewClient(context.Background(), tt.target, tt.opts...)
