@@ -24,7 +24,7 @@ const (
 // These flags can be used to create an admin service client.
 // The flags will be bound to all subcommands of the given command.
 func BindRPCFlags(cmd *cobra.Command) {
-	cmd.PersistentFlags().StringP(rpcserverFlagName, "s", config.DefaultAdminRPCAddr, "admin RPC server address (either UNIX socket path or TCP address)")
+	cmd.PersistentFlags().StringP(rpcserverFlagName, "s", config.DefaultAdminRPCAddr, "admin RPC server address (either UNIX socket path or TCP address); TLS files, and a password for anything but a UNIX socket or a loopback IP, need an https:// address")
 
 	cmd.PersistentFlags().String("authrpc-cert", "", "kwild's TLS server certificate, required for HTTPS server")
 	cmd.PersistentFlags().String("pass", "", "admin server password (alternative to mTLS with tlskey/tlscert)")

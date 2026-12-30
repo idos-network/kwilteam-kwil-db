@@ -12,6 +12,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/trufnetwork/kwil-db/core/log"
@@ -140,6 +141,8 @@ func prepareHTTPDialerURL(target string) (*neturl.URL, dialerFunc, error) {
 // may be included, to dictate if TLS is required or not. If no scheme is given,
 // http:// is assumed. UNIX socket transport may not use TLS. The endpoint path
 // is a separate argument to distinguish it from the UNIX socket file path.
+// TLS files, and a password for anything but a UNIX socket or a loopback IP,
+// need an https:// target.
 //
 // For example,
 //
@@ -158,6 +161,19 @@ func NewClient(ctx context.Context, target string, opts ...Opt) (*AdminClient, e
 	targetURL, dialer, err := prepareHTTPDialerURL(target)
 	if err != nil {
 		return nil, fmt.Errorf("bad url: %w", err)
+	}
+	if targetURL.Scheme != "https" {
+		if c.kwildCertFile != "" || c.clientKeyFile != "" || c.clientCertFile != "" {
+			return nil, errors.New("TLS files need an https:// address")
+		}
+		// Not targetURL.User: it is empty when the password has an unescaped character such as a slash.
+		hasPassword := c.pass != "" || strings.Contains(target, "@")
+		isUnixSocket := dialer != nil
+		// A host name, localhost included, can resolve to a remote address.
+		isLoopbackIP := net.ParseIP(targetURL.Hostname()).IsLoopback()
+		if hasPassword && !isUnixSocket && !isLoopbackIP {
+			return nil, errors.New("the admin password is sent over plain HTTP only to a UNIX socket or a loopback IP such as 127.0.0.1; use https:// for any other address, and percent-encode special characters in a password written into the address")
+		}
 	}
 	trans.DialContext = dialer // remains nil for non-unix
 
@@ -190,6 +206,10 @@ func NewClient(ctx context.Context, target string, opts ...Opt) (*AdminClient, e
 	cl := adminjson.NewClient(targetURL,
 		rpcclient.WithHTTPClient(&http.Client{
 			Transport: trans,
+			// A redirect can lead from https to plain http, with the password.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("the admin client does not follow redirects")
+			},
 		}),
 		rpcclient.WithLogger(c.log),
 		rpcclient.WithPass(c.pass),
