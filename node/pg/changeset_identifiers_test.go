@@ -40,19 +40,37 @@ func TestChangesetIdentifiers(t *testing.T) {
 }
 
 func TestChangesetInvalidIdentifiers(t *testing.T) {
-	for _, rel := range []Relation{
-		{Schema: "s\x00", Table: "t"},
-		{Schema: "s", Table: ""},
-		{Schema: "s", Table: "t", Columns: []*Column{{Name: "\xff", Type: types.TextType}}},
-		{Schema: "s", Table: strings.Repeat("x", 64)},
+	for _, tc := range []struct {
+		name    string
+		rel     Relation
+		wantErr string
+	}{
+		{"NUL byte in the schema", Relation{Schema: "s\x00", Table: "t"}, "invalid changeset relation name"},
+		{"schema not UTF-8", Relation{Schema: "\xff", Table: "t"}, "invalid changeset relation name"},
+		{"schema of 64 bytes", Relation{Schema: strings.Repeat("x", 64), Table: "t"}, "invalid changeset relation name"},
+		{"empty table", Relation{Schema: "s", Table: ""}, "invalid changeset relation name"},
+		{"table of 64 bytes", Relation{Schema: "s", Table: strings.Repeat("x", 64)}, "invalid changeset relation name"},
+		{"empty column", Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "", Type: types.TextType}}}, "invalid changeset column name"},
+		{"column not UTF-8", Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "\xff", Type: types.TextType}}}, "invalid changeset column name"},
+		{"table of 63 bytes", Relation{Schema: "s", Table: strings.Repeat("x", 63)}, ""},
+		{"no schema", Relation{Table: "t"}, ""},
 	} {
-		data, err := rel.MarshalBinary()
-		require.NoError(t, err)
-		require.Error(t, new(Relation).UnmarshalBinary(data))
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := tc.rel.MarshalBinary()
+			require.NoError(t, err)
+			err = new(Relation).UnmarshalBinary(data)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tc.wantErr)
+		})
 	}
-	// An absent schema is representable on the wire, but cannot select a replay target.
-	db := new(recordExec)
-	entry := ChangesetEntry{NewTuple: []*TupleColumn{{ValueType: NullValue}}}
-	require.Error(t, entry.ApplyChangesetEntry(context.Background(), db, &Relation{Table: "t", Columns: []*Column{{Name: "x", Type: types.TextType}}}))
-	require.Zero(t, db.calls)
+
+	t.Run("replay without a schema", func(t *testing.T) {
+		db := new(recordExec)
+		entry := ChangesetEntry{NewTuple: []*TupleColumn{{ValueType: NullValue}}}
+		require.Error(t, entry.ApplyChangesetEntry(context.Background(), db, &Relation{Table: "t", Columns: []*Column{{Name: "x", Type: types.TextType}}}))
+		require.Zero(t, db.calls)
+	})
 }

@@ -791,10 +791,11 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 	return nil
 }
 
-// PostgreSQL truncates identifiers past 63 bytes and pgx strips NULs.
-// Reject names that would silently resolve to a different object.
+const postgresMaxIdentifierBytes = 63
+
+// PostgreSQL truncates longer identifiers and pgx strips NULs, so such a name would resolve to a different object.
 func validRelationIdentifier(name string) bool {
-	return name != "" && len(name) <= 63 && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
+	return name != "" && len(name) <= postgresMaxIdentifierBytes && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
 }
 
 // Column is a column name and value.
