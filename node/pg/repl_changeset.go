@@ -297,6 +297,9 @@ func decodeTuple(cols []*TupleColumn, relation *Relation) ([]any, error) {
 	if cols == nil {
 		return nil, nil
 	}
+	if len(cols) > 0 && len(cols) != len(relation.Columns) {
+		return nil, fmt.Errorf("tuple has %d columns, relation %s has %d", len(cols), relation, len(relation.Columns))
+	}
 
 	values := make([]any, len(cols))
 	for i, col := range cols {
@@ -779,6 +782,9 @@ func (r *Relation) UnmarshalBinary(data []byte) error {
 		col := &Column{}
 		if err := col.UnmarshalBinary(data[offset:]); err != nil {
 			return err
+		}
+		if col.Type == nil {
+			return fmt.Errorf("relation column %q has no type", col.Name)
 		}
 		r.Columns = append(r.Columns, col)
 		offset += col.SerializeSize()

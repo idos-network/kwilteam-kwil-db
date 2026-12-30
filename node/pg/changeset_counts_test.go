@@ -1,6 +1,7 @@
 package pg
 
 import (
+	"context"
 	"encoding/binary"
 	"testing"
 
@@ -36,6 +37,41 @@ func TestChangesetCounts(t *testing.T) {
 		binary.BigEndian.PutUint32(data[12:], 4)
 		require.Error(t, new(Relation).UnmarshalBinary(data))
 	})
+}
+
+func TestRelationColumnNeedsType(t *testing.T) {
+	relation := Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "a", Type: types.TextType}, {Name: "b"}}}
+	data, err := relation.MarshalBinary()
+	require.NoError(t, err)
+	require.Error(t, new(Relation).UnmarshalBinary(data))
+}
+
+func TestEntryMatchesColumnCountOfRelation(t *testing.T) {
+	value := &TupleColumn{ValueType: SerializedValue, Data: []byte("v")}
+	oneValue := []*TupleColumn{value}
+	twoValues := []*TupleColumn{value, value}
+	oneColumn := &Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "a", Type: types.TextType}}}
+	twoColumns := &Relation{Schema: "s", Table: "t", Columns: []*Column{{Name: "a", Type: types.TextType}, {Name: "b", Type: types.TextType}}}
+
+	t.Run("decode", func(t *testing.T) {
+		_, _, err := (&ChangesetEntry{NewTuple: twoValues}).DecodeTuples(oneColumn)
+		require.Error(t, err)
+	})
+	for name, tc := range map[string]struct {
+		entry    *ChangesetEntry
+		relation *Relation
+	}{
+		"insert with a missing column": {&ChangesetEntry{NewTuple: oneValue}, twoColumns},
+		"update with a missing column": {&ChangesetEntry{OldTuple: oneValue, NewTuple: oneValue}, twoColumns},
+		"delete with a missing column": {&ChangesetEntry{OldTuple: oneValue}, twoColumns},
+		"delete with a surplus column": {&ChangesetEntry{OldTuple: twoValues}, oneColumn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := &recordExec{}
+			require.Error(t, tc.entry.ApplyChangesetEntry(context.Background(), db, tc.relation))
+			require.Zero(t, db.calls)
+		})
+	}
 }
 
 func FuzzChangesetDecoders(f *testing.F) {
