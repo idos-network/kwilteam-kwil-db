@@ -2,11 +2,14 @@ package client
 
 import (
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLoadKGWAuthInfo_without_domain(t *testing.T) {
@@ -75,6 +78,56 @@ func TestLoadKGWAuthInfo(t *testing.T) {
 	assert.NoError(t, err)
 
 	assert.EqualValues(t, &ck, got)
+}
+
+func requireMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		require.Equal(t, want, info.Mode().Perm())
+	}
+}
+
+func TestSaveCookieCreatesPrivateFile(t *testing.T) {
+	authFile := filepath.Join(t.TempDir(), "new", "auth.json")
+
+	require.NoError(t, SaveCookie(authFile, "https://kgw.example.com", []byte("user"), &http.Cookie{Name: "session"}))
+	requireMode(t, authFile, 0o600)
+	requireMode(t, filepath.Dir(authFile), 0o700)
+}
+
+func TestExistingAuthFileBecomesPrivate(t *testing.T) {
+	const domain = "https://kgw.example.com"
+	user, otherUser := []byte("user"), []byte("other user")
+	otherCookie := &http.Cookie{Name: "session", Value: "other"}
+
+	for name, access := range map[string]func(authFile string) error{
+		"SaveCookie": func(authFile string) error {
+			return SaveCookie(authFile, domain, user, &http.Cookie{Name: "session", Value: "new"})
+		},
+		"DeleteCookie": func(authFile string) error {
+			return DeleteCookie(authFile, domain, user)
+		},
+		"LoadPersistedCookie": func(authFile string) error {
+			_, err := LoadPersistedCookie(authFile, domain, user)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			authFile := filepath.Join(t.TempDir(), "auth.json")
+			require.NoError(t, SaveCookie(authFile, domain, user, &http.Cookie{Name: "session", Value: "old"}))
+			require.NoError(t, SaveCookie(authFile, domain, otherUser, otherCookie))
+			require.NoError(t, os.Chmod(authFile, 0o644))
+
+			require.NoError(t, access(authFile))
+			requireMode(t, authFile, 0o600)
+
+			got, err := LoadPersistedCookie(authFile, domain, otherUser)
+			require.NoError(t, err)
+			require.Equal(t, otherCookie, got)
+		})
+	}
 }
 
 func Test_getDomain(t *testing.T) {

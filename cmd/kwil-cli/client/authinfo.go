@@ -162,7 +162,7 @@ func SaveCookie(authFile string, domain string, userIdentifier []byte, originCoo
 		return fmt.Errorf("marshal kgw authn info: %w", err)
 	}
 
-	err = os.WriteFile(authFile, jsonBytes, 0600)
+	err = os.WriteFile(authFile, jsonBytes, helpers.PrivateFileMode)
 	if err != nil {
 		return fmt.Errorf("write kgw authn file: %w", err)
 	}
@@ -195,7 +195,7 @@ func DeleteCookie(authFile string, domain string, userIdentifier []byte) error {
 		return fmt.Errorf("marshal kgw authn info: %w", err)
 	}
 
-	err = os.WriteFile(authFile, jsonBytes, 0644)
+	err = os.WriteFile(authFile, jsonBytes, helpers.PrivateFileMode)
 	if err != nil {
 		return fmt.Errorf("write kgw authn file: %w", err)
 	}
