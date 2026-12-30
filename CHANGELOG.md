@@ -750,6 +750,31 @@ version 0.10.1). Upstream history before that point isn't listed here.
 
   Client only: the node, block execution and the app hash don't change, so
   validators don't have to upgrade together.
+- A network migration refuses an approved chunk for a height it can't replay.
+  Before, a chunk was stored for any height. One for a height that was already
+  applied, outside the migration's start and end height, or of 2^63 or more
+  could stop the replay for good without an error, and a second changeset for
+  the start height was applied on top of later blocks.
+  - A chunk is refused when the genesis sets no migration heights, when its
+    height is outside them, and when its height isn't above the last one
+    applied.
+  - It is also refused when the height it names as the previous one with changes
+    isn't below its own, or is below the last one applied. Such a chunk could
+    stop the replay too.
+  - A refused chunk is logged as a warning (`error resolving resolution`) and
+    dropped, and the block goes on.
+  - The checks cover only the heights. An approved chunk that passes them but is
+    wrong can still stop the replay, for example one that names a wrong previous
+    height between the last one applied and its own, a wrong number of chunks, or
+    a height that had no changes. One for the end height can end the migration
+    before the heights in between are applied.
+
+  This matters only on a network whose genesis sets migration heights. On any
+  other network the app hash doesn't change, and block execution changes only if
+  a chunk is approved, which honest nodes never send there, so validators don't
+  have to upgrade together. On a network that replays a migration, all validators
+  must run this version before it starts, because an older node stores a chunk
+  that a newer one refuses.
 
 ## 0.12.4 - 2026-11-27
 

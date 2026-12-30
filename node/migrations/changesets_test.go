@@ -95,7 +95,7 @@ func TestChangesetMigration(t *testing.T) {
 		require.NoError(t, err)
 		defer nestedTx.Rollback(ctx)
 
-		if err = chunk.insertChangeset(ctx, nestedTx); err != nil {
+		if err = chunk.insertChangeset(ctx, nestedTx, testMigrationHeights); err != nil {
 			return err
 		}
 		return nestedTx.Commit(ctx)
@@ -127,7 +127,7 @@ func TestChangesetMigration(t *testing.T) {
 		}
 
 		// insert the changeset chunk
-		err = cs.insertChangeset(ctx, nestedTx)
+		err = cs.insertChangeset(ctx, nestedTx, testMigrationHeights)
 		require.NoError(t, err)
 
 		_, err = getChangeset(ctx, nestedTx, int64(height), int64(idx))
@@ -222,7 +222,7 @@ func TestReplayWritesNothingWhenASchemaIsRefused(t *testing.T) {
 		TotalChunks: replayTotalChunks,
 		Changeset:   insertsInto(t, "ds_test", "kwild_voting"),
 	}
-	require.NoError(t, chunk.insertChangeset(ctx, tx))
+	require.NoError(t, chunk.insertChangeset(ctx, tx, testMigrationHeights))
 
 	replayErr := applyChangeset(ctx, nil, tx, replayHeight, replayTotalChunks)
 	for _, table := range []string{"ds_test.items", "kwild_voting.items"} {
