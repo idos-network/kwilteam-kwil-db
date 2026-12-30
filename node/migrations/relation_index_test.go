@@ -14,18 +14,30 @@ import (
 
 // relationTx stands in for Postgres, so the test runs in the plain unit-test pass.
 type relationTx struct {
-	chunk      []byte
-	writes     []string
-	commits    int
-	rolledBack bool
+	chunk         []byte
+	namespaces    []string
+	namespacesErr error
+	writes        []string
+	commits       int
+	rolledBack    bool
 }
 
 func (tx *relationTx) BeginTx(context.Context) (sql.Tx, error) { return tx, nil }
 func (tx *relationTx) Commit(context.Context) error            { tx.commits++; return nil }
 func (tx *relationTx) Rollback(context.Context) error          { tx.rolledBack = tx.commits == 0; return nil }
 func (tx *relationTx) Execute(_ context.Context, stmt string, _ ...any) (*sql.ResultSet, error) {
-	if stmt == getChangesetsSQL {
+	switch stmt {
+	case getChangesetsSQL:
 		return &sql.ResultSet{Rows: [][]any{{tx.chunk}}}, nil
+	case getNamespacesSQL:
+		if tx.namespacesErr != nil {
+			return nil, tx.namespacesErr
+		}
+		rows := make([][]any, len(tx.namespaces))
+		for i, namespace := range tx.namespaces {
+			rows[i] = []any{namespace}
+		}
+		return &sql.ResultSet{Rows: rows}, nil
 	}
 	tx.writes = append(tx.writes, stmt)
 	return &sql.ResultSet{}, nil
@@ -53,7 +65,7 @@ func TestChangesetRelationIndex(t *testing.T) {
 			require.NoError(t, pg.StreamElement(&buf, &pg.ChangesetEntry{
 				RelationIdx: testCase.index, NewTuple: []*pg.TupleColumn{{ValueType: pg.NullValue}},
 			}))
-			tx := &relationTx{chunk: buf.Bytes()}
+			tx := &relationTx{chunk: buf.Bytes(), namespaces: []string{"sample"}}
 			const height, totalChunks = 1, 1
 			err := applyChangeset(context.Background(), nil, tx, height, totalChunks)
 			if testCase.wantError == "" {

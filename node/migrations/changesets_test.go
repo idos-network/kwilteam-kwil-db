@@ -34,6 +34,7 @@ func TestChangesetMigration(t *testing.T) {
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_migrations CASCADE;`)
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_chain CASCADE;`)
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_voting CASCADE;`)
+		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_engine CASCADE;`)
 		db.Execute(ctx, `DROP SCHEMA IF EXISTS kwild_internal CASCADE;`)
 		db.AutoCommit(false)
 	}
@@ -158,6 +159,54 @@ func TestChangesetMigration(t *testing.T) {
 	require.Equal(t, int32(33), *arr1[2])
 }
 
+func TestReplayWritesNothingWhenASchemaIsRefused(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.NewTestDB(t, nil)
+
+	tx, err := db.BeginTx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+
+	for _, statement := range []string{
+		"create schema ds_test",
+		"create table ds_test.items (label text)",
+		"create schema kwild_voting",
+		"create table kwild_voting.items (label text)",
+		"create schema " + migrationsSchemaName,
+	} {
+		_, err = tx.Execute(ctx, statement, pg.QueryModeExec)
+		require.NoError(t, err)
+	}
+	registerNamespace(ctx, tx, t, "ds_test")
+	require.NoError(t, initializeMigrationSchema(ctx, tx))
+
+	chunk := &changesetMigration{
+		Height:      replayHeight,
+		TotalChunks: replayTotalChunks,
+		Changeset:   insertsInto(t, "ds_test", "kwild_voting"),
+	}
+	require.NoError(t, chunk.insertChangeset(ctx, tx))
+
+	replayErr := applyChangeset(ctx, nil, tx, replayHeight, replayTotalChunks)
+	for _, table := range []string{"ds_test.items", "kwild_voting.items"} {
+		res, err := tx.Execute(ctx, "select * from "+table, pg.QueryModeExec)
+		require.NoError(t, err)
+		assert.Empty(t, res.Rows, table)
+	}
+	require.EqualError(t, replayErr, refusedSchemaError("kwild_voting"))
+}
+
+func registerNamespace(ctx context.Context, tx sql.Executor, t *testing.T, namespace string) {
+	for _, statement := range []string{
+		"create schema kwild_engine",
+		"create table kwild_engine.namespaces (name text not null unique)",
+		"insert into kwild_engine.namespaces (name) values ('" + namespace + "')",
+	} {
+		_, err := tx.Execute(ctx, statement, pg.QueryModeExec)
+		require.NoError(t, err)
+	}
+}
+
 func createTestSchema(ctx context.Context, db sql.TxMaker, t *testing.T) error {
 	regularTx, err := db.BeginTx(ctx)
 	require.NoError(t, err)
@@ -168,6 +217,8 @@ func createTestSchema(ctx context.Context, db sql.TxMaker, t *testing.T) error {
 
 	_, err = regularTx.Execute(ctx, "create table ds_test.test (val int primary key, name text,  array_val int[])", pg.QueryModeExec)
 	require.NoError(t, err)
+
+	registerNamespace(ctx, regularTx, t, "ds_test")
 
 	err = regularTx.Commit(ctx)
 	require.NoError(t, err)
