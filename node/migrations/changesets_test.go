@@ -89,6 +89,25 @@ func TestChangesetMigration(t *testing.T) {
 
 	var h, ph, total, rcvd int64
 
+	insertInNestedTx := func(chunk *changesetMigration) error {
+		nestedTx, err := tx.BeginTx(ctx)
+		require.NoError(t, err)
+		defer nestedTx.Rollback(ctx)
+
+		if err = chunk.insertChangeset(ctx, nestedTx); err != nil {
+			return err
+		}
+		return nestedTx.Commit(ctx)
+	}
+
+	// A refused first chunk leaves no metadata behind that would block the valid ones.
+	require.Error(t, insertInNestedTx(&changesetMigration{
+		Height: height, ChunkIdx: totalChunks, TotalChunks: totalChunks, Changeset: []byte{1},
+	}))
+	h, _, _, _, err = getEarliestChangesetMetadata(ctx, tx)
+	require.NoError(t, err)
+	require.Equal(t, int64(-1), h)
+
 	// Insert the changeset migration into the database
 	for idx, cs := range csMigrations {
 		nestedTx, err := tx.BeginTx(ctx)
@@ -121,6 +140,15 @@ func TestChangesetMigration(t *testing.T) {
 	assert.Equal(t, int64(1), h)
 	assert.Equal(t, int64(0), ph)
 	assert.Equal(t, total, rcvd, "total chunks should be equal")
+
+	require.Error(t, insertInNestedTx(&changesetMigration{
+		Height: height, ChunkIdx: totalChunks, TotalChunks: totalChunks + 1, Changeset: []byte{1},
+	}))
+	_, _, _, rcvd, err = getEarliestChangesetMetadata(ctx, tx)
+	require.NoError(t, err)
+	require.Equal(t, int64(totalChunks), rcvd)
+	_, err = getChangeset(ctx, tx, int64(height), int64(totalChunks))
+	require.ErrorIs(t, err, ErrChangesetNotFound)
 
 	// Apply the changesets
 	app := &common.App{
