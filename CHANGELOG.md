@@ -433,6 +433,22 @@ version 0.10.1). Upstream history before that point isn't listed here.
   while a migration collects changesets: old and new nodes would write
   different bytes for a `numeric` value.
 
+- The migration listener of a new network sends every byte of a changeset once
+  and deletes every chunk it stored. With the default block size, a changeset
+  over 1,000,000 bytes was sent cut short or with bytes repeated, and stored
+  chunks were left behind. A node restarted in the middle of a height crashed
+  on the chunks it already had; now it finishes the height.
+  - Metadata from the old network whose chunk count doesn't match its sizes, or
+    a stored chunk that is missing, stops the listener with an error.
+  - The listener logs the size of each changeset event, not its data.
+
+  Only migration mode changes. Block execution and the app hash don't, so
+  validators can upgrade one at a time. Every validator of a new network must
+  run this version before a migration starts: older and newer nodes send
+  different events for the same changeset, and neither set may reach two
+  thirds of the votes. A migration that already passed such a changeset on an
+  older version has to be started again.
+
 ### Security
 
 - Peer exchange (PEX) limits what a peer can put in the local peerstore. Before,
