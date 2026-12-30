@@ -303,7 +303,7 @@ func (ml *migrationListener) addEvent(height, prevHeight, totalChunks, chunkIdx 
 		return err
 	}
 
-	ml.logger.Info("adding changeset migration event", "height", height, "size", csData, "prevHeight", int(prevHeight))
+	ml.logger.Info("adding changeset migration event", "height", height, "size", len(csData), "prevHeight", int(prevHeight))
 
 	// Broadcast the changeset migration event to the event store for voting
 	err = ml.eventStore.Broadcast(context.Background(), voting.ChangesetMigrationEventType, csEvt)

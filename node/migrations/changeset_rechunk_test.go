@@ -210,3 +210,14 @@ func TestMissingStoredChunk(t *testing.T) {
 	require.Len(t, store.data, len(chunks)-1)
 	require.NotContains(t, store.data, string(lastChangesetKey))
 }
+
+func TestEventLogHasSizeNotData(t *testing.T) {
+	listener, _ := newTestListener(t, &oldChain{}, defaultEventSize)
+	var logged bytes.Buffer
+	listener.logger = log.New(log.WithWriter(&logged))
+
+	require.NoError(t, listener.addEvent(testHeight, 0, 1, 0, []byte("private row")))
+
+	require.Contains(t, logged.String(), "size=11")
+	require.NotContains(t, logged.String(), "private row")
+}
